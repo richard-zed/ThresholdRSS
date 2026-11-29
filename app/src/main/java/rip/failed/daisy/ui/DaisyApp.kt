@@ -70,7 +70,6 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -659,44 +658,25 @@ private fun FeedPickerScreen(
                         initialValue = SwipeToDismissBoxValue.Settled,
                         positionalThreshold = { threshold },
                     )
-                    // How far the row actually travelled, not where it ended
-                    // up. positionalThreshold settles a DRAG at 120dp, but a
-                    // fling can reach the dismissed anchor well short of it --
-                    // which is the accidental delete this row was designed to
-                    // prevent. The offset is sampled continuously so a fast
-                    // flick is judged on distance like any other swipe.
-                    var travel by remember(feed.id) { mutableFloatStateOf(0f) }
-                    var committed by remember(feed.id) { mutableStateOf(false) }
-                    LaunchedEffect(dismissState) {
-                        snapshotFlow { runCatching { dismissState.requireOffset() }.getOrDefault(0f) }
-                            .collect { offset ->
-                                // Peak, not the latest: the offset returns to
-                                // zero on reset, and the settled value is read
-                                // after that has already begun.
-                                if (offset < travel) travel = offset
-                            }
-                    }
                     // Fires once the row has SETTLED dismissed. settledValue,
                     // not currentValue: currentValue is the nearest anchor and
                     // moves while the finger is still down, so keying on it
                     // would remove the feed mid-swipe. `committed` stops a
                     // recomposition from firing it twice.
+                    //
+                    // No extra distance check: positionalThreshold above is
+                    // what makes a short drag spring back, so reaching this
+                    // anchor is already the proof. A separate peak-offset
+                    // guard was tried and rejected -- requireOffset() is not
+                    // snapshot-observable, so snapshotFlow emitted once and
+                    // every swipe read as "too short" and reset.
+                    var committed by remember(feed.id) { mutableStateOf(false) }
                     LaunchedEffect(dismissState.settledValue) {
                         if (dismissState.settledValue == SwipeToDismissBoxValue.EndToStart &&
                             !committed
                         ) {
                             committed = true
-                            // Negative: the dismiss direction is right-to-left.
-                            if (travel <= -threshold) {
-                                onRemoveFeed(feed.id)
-                            } else {
-                                // Short of the distance -- a fling, not a
-                                // swipe. Put the row back rather than delete
-                                // it. reset() bounces it to settled.
-                                dismissState.reset()
-                                travel = 0f
-                                committed = false
-                            }
+                            onRemoveFeed(feed.id)
                         }
                     }
                     SwipeToDismissBox(
