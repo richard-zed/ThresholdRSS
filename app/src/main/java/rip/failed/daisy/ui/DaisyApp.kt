@@ -13,6 +13,8 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.asPaddingValues
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.lazy.LazyListState
@@ -1590,9 +1592,14 @@ private fun ThemedSnackbarHost(hostState: SnackbarHostState, modifier: Modifier 
     }
     SwipeToDismissBox(
         state = swipeState,
-        // Bottom padding so the bar clears the gesture area and does not sit
-        // flush against the window edge, which is where it looked wrong.
-        modifier = modifier.navigationBarsPadding().padding(horizontal = 12.dp, vertical = 16.dp),
+        // Cleared by the navigation bar's own height (64dp content plus the
+        // gesture inset), because the host sits OVER the screens and each
+        // screen's bar is still drawn underneath it. Insets alone put the
+        // snackbar on top of the tabs.
+        modifier = modifier.padding(horizontal = 12.dp).padding(
+            bottom = WindowInsets.navigationBars.asPaddingValues()
+                .calculateBottomPadding() + 64.dp + 16.dp,
+        ),
         enableDismissFromStartToEnd = false,
         backgroundContent = {},
     ) {
