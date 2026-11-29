@@ -115,10 +115,6 @@ class DaisyViewModel(app: Application) : AndroidViewModel(app) {
      */
     private var removalJob: Job? = null
 
-    private companion object {
-        /** How long Undo stays available. Matches SnackbarDuration.Short. */
-        const val UNDO_WINDOW_MS = 4_000L
-    }
     private val fetcher: Fetcher = OkHttpFetcher()
 
     /**
@@ -412,6 +408,9 @@ class DaisyViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     private companion object {
+        /** How long Undo stays available. Matches SnackbarDuration.Short. */
+        const val UNDO_WINDOW_MS = 4_000L
+
         /**
          * How many feeds may be fetching at once.
          *
