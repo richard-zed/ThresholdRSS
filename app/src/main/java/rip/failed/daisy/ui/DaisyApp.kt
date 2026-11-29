@@ -179,6 +179,29 @@ fun DaisyApp(vm: DaisyViewModel = viewModel()) {
         }
     }
 
+    // The undo toast, driven from here rather than from the feed picker.
+    //
+    // This is the whole bug: the effect used to live inside FeedPickerScreen,
+    // so navigating away cancelled it, which cancelled showSnackbar and pulled
+    // the toast off the host's queue. Giving the host a global home did not
+    // help -- the CALLER was still per-screen. At the root the effect is never
+    // cancelled by navigation, and the commit timer lives in the ViewModel, so
+    // neither half depends on a screen staying on.
+    //
+    // Keyed on the feed id rather than the object: state is rebuilt constantly
+    // and keying on RemovedFeed would restart the toast on every update.
+    val undoable = state.undoable
+    LaunchedEffect(undoable?.feed?.id) {
+        val u = undoable ?: return@LaunchedEffect
+        val result = snackbar.showSnackbar(
+            message = "Removed ${u.feed.title}",
+            actionLabel = "Undo",
+            withDismissAction = true,
+            duration = SnackbarDuration.Short,
+        )
+        if (result == SnackbarResult.ActionPerformed) vm.undoRemoveFeed()
+    }
+
     val entry = openEntry
 
     // The one snackbar host, overlaying whatever screen is showing. Snackbars
@@ -240,7 +263,6 @@ fun DaisyApp(vm: DaisyViewModel = viewModel()) {
                 screen = Screen.OneFeed(feedId)
             },
             onRemoveFeed = vm::removeFeed,
-            onUndoRemove = vm::undoRemoveFeed,
             onMoveFeed = vm::moveFeed,
             onExportOpml = { vm.exportOpml() },
             onShowAdd = { screen = Screen.Add },
@@ -470,7 +492,6 @@ private fun FeedPickerScreen(
     onShowAdd: () -> Unit,
     onOpenFeed: (Long) -> Unit,
     onRemoveFeed: (Long) -> Unit,
-    onUndoRemove: () -> Unit,
     onMoveFeed: (Int, Int) -> Unit,
     onExportOpml: suspend () -> String,
 ) {
@@ -479,28 +500,6 @@ private fun FeedPickerScreen(
     // between them look like entering and leaving an app.
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-
-    // Undo toast for the feed just swiped away, if any.
-    //
-    // Presentation only. The commit is on a timer in the ViewModel, because
-    // this screen leaves composition the moment the user navigates and the
-    // toast -- and the callback that used to follow it -- went with it, leaving
-    // a feed that was gone from the list but never deleted. The toast can be
-    // dismissed or missed; the removal still commits.
-    //
-    // Keyed on the feed id rather than the object: state is rebuilt constantly
-    // and keying on RemovedFeed would restart the toast on every update.
-    val undoable = state.undoable
-    LaunchedEffect(undoable?.feed?.id) {
-        val u = undoable ?: return@LaunchedEffect
-        val result = snackbar.showSnackbar(
-            message = "Removed ${u.feed.title}",
-            actionLabel = "Undo",
-            withDismissAction = true,
-            duration = SnackbarDuration.Short,
-        )
-        if (result == SnackbarResult.ActionPerformed) onUndoRemove()
-    }
 
     // text/xml, not text/x-opml: OPML is not a registered MIME type, and an
     // unknown one makes the document picker ignore the .opml extension when it
@@ -1591,7 +1590,9 @@ private fun ThemedSnackbarHost(hostState: SnackbarHostState, modifier: Modifier 
     }
     SwipeToDismissBox(
         state = swipeState,
-        modifier = modifier,
+        // Bottom padding so the bar clears the gesture area and does not sit
+        // flush against the window edge, which is where it looked wrong.
+        modifier = modifier.navigationBarsPadding().padding(horizontal = 12.dp, vertical = 16.dp),
         enableDismissFromStartToEnd = false,
         backgroundContent = {},
     ) {
