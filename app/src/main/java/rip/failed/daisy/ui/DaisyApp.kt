@@ -646,16 +646,17 @@ private fun FeedPickerScreen(
                     val threshold = with(density) { 120.dp.toPx() }
                     // Dynamic anchors are NOT reachable here: SwipeToDismissBoxState
                     // exposes no anchor set and no anchoredDraggableState, so
-                    // the deprecated confirmValueChange cannot be replaced as
-                    // its message suggests. Its replacement constructor takes
-                    // (initialValue, density, positionalThreshold) only.
-                    //
-                    // So the threshold goes through positionalThreshold -- the
-                    // state's own settlement rule -- and the removal keyed off
-                    // the settled value below. No callback, nothing to veto.
+                    // confirmValueChange cannot be replaced as the deprecation
+                    // message suggests. The threshold therefore goes through
+                    // positionalThreshold -- the state's own settlement rule --
+                    // and the removal keys off the settled value below.
+                    // No `density` argument: that overload is the deprecated
+                    // one whose only extra parameter is confirmValueChange, so
+                    // naming it drags the warning back. The two-argument
+                    // constructor is not deprecated and still takes the
+                    // threshold.
                     val dismissState = SwipeToDismissBoxState(
                         initialValue = SwipeToDismissBoxValue.Settled,
-                        density = density,
                         positionalThreshold = { threshold },
                     )
                     // How far the row actually travelled, not where it ended
