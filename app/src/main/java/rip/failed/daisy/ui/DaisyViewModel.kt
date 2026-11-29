@@ -736,11 +736,12 @@ class DaisyViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch {
             withContext(Dispatchers.IO) {
                 writeLock.withLock {
-                    // Re-read the list rather than trusting the state: a
-                    // subscribe may have landed while the toast was up.
-                    val feeds = store.loadFeeds().filterNot { it.id == feedId }
+                    // One targeted delete. This used to re-read the list,
+                    // filter it and rewrite the whole feed table -- a port of
+                    // the JSON shape that left a window between removing the
+                    // items and removing the row, and rewrote every other feed
+                    // as a side effect.
                     store.deleteFeed(feedId)
-                    store.saveFeeds(feeds)
                 }
             }
         }

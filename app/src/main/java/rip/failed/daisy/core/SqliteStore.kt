@@ -197,9 +197,26 @@ class SqliteStore(context: Context) {
         }
     }
 
-    /** Removes a feed's items. The feed row is the caller's to update. */
+    /**
+     * Removes a feed and its items.
+     *
+     * One DELETE per table inside one transaction, rather than the old
+     * read-list, rewrite-list, delete-items sequence. That sequence was a port
+     * of the JSON shape into SQL and it was not atomic with the item delete:
+     * a kill in between left the feed row present with no items, and the
+     * rewrite re-inserted every other row, so a concurrent subscribe could be
+     * dropped. SQL can delete one row; it should be allowed to.
+     */
     fun deleteFeed(feedId: Long) {
-        helper.writableDatabase.delete(ITEMS, "feedId = ?", arrayOf(feedId.toString()))
+        val db = helper.writableDatabase
+        db.beginTransaction()
+        try {
+            db.delete(ITEMS, "feedId = ?", arrayOf(feedId.toString()))
+            db.delete(FEEDS, "id = ?", arrayOf(feedId.toString()))
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
     }
 
     // --- whole-library reads -------------------------------------------------

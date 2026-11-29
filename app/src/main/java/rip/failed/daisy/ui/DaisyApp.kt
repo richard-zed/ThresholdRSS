@@ -141,6 +141,19 @@ fun DaisyApp(vm: DaisyViewModel = viewModel()) {
     // process death restore it too.
     val feedListState = rememberLazyListState()
 
+    // One snackbar host for the whole app, not one per screen.
+    //
+    // Each screen used to own a SnackbarHostState, so a toast raised on the
+    // feed picker -- "Removed X" with its Undo -- was destroyed the moment the
+    // user tapped Home or Add. The removal still committed on the ViewModel's
+    // timer, but the user saw no message and had no Undo, which reads as the
+    // delete being flaky. Hoisted here it survives every screen change, for the
+    // same reason feedListState is hoisted.
+    //
+    // Screens that need to show a toast take this state as a parameter rather
+    // than creating their own.
+    val snackbar = remember { SnackbarHostState() }
+
     // Every screen above All pops to All. Attempting to leave the app from a
     // sub-screen instead would close it, which is not what a top bar's back
     // arrow does.
@@ -167,6 +180,12 @@ fun DaisyApp(vm: DaisyViewModel = viewModel()) {
     }
 
     val entry = openEntry
+
+    // The one snackbar host, overlaying whatever screen is showing. Snackbars
+    // float above content, so hosting them here rather than inside each
+    // screen's Scaffold changes nothing visually while letting a toast outlive
+    // a screen change.
+    Box(Modifier.fillMaxSize()) {
     when {
         entry != null -> ArticleScreen(
             item = entry,
@@ -196,6 +215,7 @@ fun DaisyApp(vm: DaisyViewModel = viewModel()) {
 
         screen is Screen.Add -> AddFeedScreen(
             discover = state.discover,
+            snackbar = snackbar,
             onFind = vm::findFeed,
             onConfirm = vm::confirmAdd,
             onDismissDiscover = vm::dismissDiscover,
@@ -210,6 +230,7 @@ fun DaisyApp(vm: DaisyViewModel = viewModel()) {
 
         screen is Screen.Feeds -> FeedPickerScreen(
             state = state,
+            snackbar = snackbar,
             onShowAll = {
                 vm.selectFeed(null)
                 screen = Screen.All
@@ -228,6 +249,7 @@ fun DaisyApp(vm: DaisyViewModel = viewModel()) {
         else -> FeedListScreen(
             state = state,
             screen = screen,
+            snackbar = snackbar,
             listState = feedListState,
             onSync = vm::sync,
             onShowAll = {
@@ -244,6 +266,9 @@ fun DaisyApp(vm: DaisyViewModel = viewModel()) {
             onMessageShown = vm::dismissMessage,
         )
     }
+
+    ThemedSnackbarHost(snackbar, Modifier.align(Alignment.BottomCenter))
+    }
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -251,6 +276,7 @@ fun DaisyApp(vm: DaisyViewModel = viewModel()) {
 private fun FeedListScreen(
     state: UiState,
     screen: Screen,
+    snackbar: SnackbarHostState,
     listState: LazyListState,
     onSync: () -> Unit,
     onShowAll: () -> Unit,
@@ -262,7 +288,6 @@ private fun FeedListScreen(
 ) {
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
-    val snackbar = remember { SnackbarHostState() }
 
     // One-shot. Clearing the field is not optional: UiState.message has no
     // timer, so without the dismiss call this effect re-fires on every
@@ -327,7 +352,6 @@ private fun FeedListScreen(
     val oneFeed = screen as? Screen.OneFeed
 
     Scaffold(
-        snackbarHost = { ThemedSnackbarHost(snackbar) },
         bottomBar = {
             DestinationBar(
                 current = screen,
@@ -441,6 +465,7 @@ private fun FeedListScreen(
 @Composable
 private fun FeedPickerScreen(
     state: UiState,
+    snackbar: SnackbarHostState,
     onShowAll: () -> Unit,
     onShowAdd: () -> Unit,
     onOpenFeed: (Long) -> Unit,
@@ -454,7 +479,6 @@ private fun FeedPickerScreen(
     // between them look like entering and leaving an app.
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    val snackbar = remember { SnackbarHostState() }
 
     // Undo toast for the feed just swiped away, if any.
     //
@@ -501,7 +525,6 @@ private fun FeedPickerScreen(
     }
 
     Scaffold(
-        snackbarHost = { ThemedSnackbarHost(snackbar) },
         // The same bar as every other top-level screen. "Back" was a row of
         // text that only this screen had; the bar's Home tab does the same
         // job in the place the user already looks for it.
@@ -927,6 +950,7 @@ private fun FeedPickerScreen(
 @Composable
 private fun AddFeedScreen(
     discover: DiscoverState,
+    snackbar: SnackbarHostState,
     onFind: (String) -> Unit,
     onConfirm: () -> Unit,
     onDismissDiscover: () -> Unit,
@@ -938,7 +962,6 @@ private fun AddFeedScreen(
     var text by remember { mutableStateOf("") }
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
-    val snackbar = remember { SnackbarHostState() }
 
     val importLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.OpenDocument(),
@@ -965,7 +988,6 @@ private fun AddFeedScreen(
     val canSubmit = text.isNotBlank() && !busy
 
     Scaffold(
-        snackbarHost = { ThemedSnackbarHost(snackbar) },
         bottomBar = {
             DestinationBar(
                 current = Screen.Add,
@@ -1554,7 +1576,7 @@ private fun startOfToday(): Long {
  * themed container -- the M3 default assumes the inverse background.
  */
 @Composable
-private fun ThemedSnackbarHost(hostState: SnackbarHostState) {
+private fun ThemedSnackbarHost(hostState: SnackbarHostState, modifier: Modifier = Modifier) {
     // Swipe-to-dismiss for EVERY snackbar, not just the ones carrying an
     // action. M3's Snackbar only wires the drag gesture when the data has a
     // dismissAction, so a plain "Exported" toast could not be flicked away at
@@ -1569,6 +1591,7 @@ private fun ThemedSnackbarHost(hostState: SnackbarHostState) {
     }
     SwipeToDismissBox(
         state = swipeState,
+        modifier = modifier,
         enableDismissFromStartToEnd = false,
         backgroundContent = {},
     ) {
