@@ -64,9 +64,29 @@ data class UiState(
      * function, not a second implementation that can drift.
      */
     val feedFilterId: Long? = null,
+    /**
+     * The most recent removal, while it can still be undone.
+     *
+     * Held here rather than in the composable so rotation does not lose it
+     * mid-toast. Only ONE: a second removal replaces it, because two swipes in
+     * quick succession would otherwise need two toasts and the snackbar host
+     * shows one at a time -- the older one would be dropped anyway.
+     */
+    val undoable: RemovedFeed? = null,
 ) {
     val isEmpty: Boolean get() = feeds.isEmpty() && !loading
 }
+
+/**
+ * A deleted feed and its items, kept in memory so the delete can be reversed.
+ *
+ * Not persisted. Undo is a gesture that lasts as long as its toast; after a
+ * restart the feed is gone, which is the same promise a trash-less delete
+ * makes everywhere. Retaining it on disk would mean a stale buffer that has to
+ * be expired, validated and cleaned up -- real work for a few seconds of
+ * convenience.
+ */
+data class RemovedFeed(val feed: Feed, val index: Int)
 
 /**
  * The app's single source of truth.
@@ -616,38 +636,79 @@ class DaisyViewModel(app: Application) : AndroidViewModel(app) {
      * concurrent removals serialise rather than overwrite each other.
      */
     fun removeFeed(feedId: Long) {
+        // A removal still waiting on its toast is written off first: one undo
+        // is all the snackbar can offer, so the older one is committed now
+        // instead of being orphaned with its file left on disk.
+        //
+        // Captured before the update below rather than via commitRemoval(),
+        // which clears and deletes in a launched coroutine: by the time that
+        // ran, `undoable` would hold the NEW removal and it would delete the
+        // feed the user just swiped.
+        val previous = _state.value.undoable
+
+        // In memory only. The row leaves the list in this same frame, and the
+        // files are untouched until the snackbar closes, so Undo is a state
+        // edit rather than a restore.
+        _state.update { s ->
+            val index = s.feeds.indexOfFirst { it.id == feedId }
+            if (index < 0) return@update s
+            val feed = s.feeds[index]
+            s.copy(
+                feeds = s.feeds.filterNot { it.id == feedId },
+                buckets = s.buckets
+                    .map { b -> b.copy(items = b.items.filterNot { it.feedId == feedId }) }
+                    .filter { b -> b.items.isNotEmpty() },
+                undoable = RemovedFeed(feed, index),
+            )
+        }
+
+        if (previous != null) deleteFiles(previous.feed.id)
+    }
+
+    /** Puts the most recent removal back, row and all, without touching disk. */
+    fun undoRemoveFeed() {
+        _state.update { s ->
+            val u = s.undoable ?: return@update s
+            val feeds = s.feeds.toMutableList()
+            // Clamped: other feeds may have arrived or gone while the toast
+            // was up, so the remembered index can now be past the end.
+            feeds.add(u.index.coerceIn(0, feeds.size), u.feed)
+            s.copy(feeds = feeds, undoable = null)
+        }
+        // Its items were only ever hidden, so the buckets just need rebuilding
+        // from the feed list that now includes it again.
+        load()
+    }
+
+    /**
+     * Writes off the removal the snackbar was offering to undo.
+     *
+     * Called when the snackbar closes and when another removal starts. Idempotent:
+     * an emptied [UiState.undoable] means there is nothing left to commit, which
+     * is also what makes Undo win a race against the timeout.
+     */
+    fun commitRemoval() {
+        val u = _state.value.undoable ?: return
+        _state.update { it.copy(undoable = null) }
+        deleteFiles(u.feed.id)
+    }
+
+    /**
+     * Drops a feed's files.
+     *
+     * Only ever called once the row is gone from the list and no undo remains,
+     * so nothing can be published between the delete and the write.
+     */
+    private fun deleteFiles(feedId: Long) {
         viewModelScope.launch {
-            // The write is the only thing that needs the lock and the IO
-            // dispatcher. The state update afterwards is in-memory.
-            //
-            // This used to finish by calling snapshotLocked(), which re-read
-            // every feed's items from disk after deleting one feed. That read
-            // is what made the row snap back and then vanish a moment later:
-            // the swipe committed, the delete hit disk, and the list only
-            // changed once every other file had been re-parsed.
-            val removed = withContext(Dispatchers.IO) {
+            withContext(Dispatchers.IO) {
                 writeLock.withLock {
-                    // Read under the lock: an unlocked read here is what once
-                    // let a concurrent sync resurrect the deleted feed.
+                    // Re-read the list rather than trusting the state: a
+                    // subscribe may have landed while the toast was up.
                     val feeds = store.loadFeeds().filterNot { it.id == feedId }
                     store.deleteFeed(feedId)
                     store.saveFeeds(feeds)
-                    feeds
                 }
-            }
-
-            // Drop the removed feed's entries from buckets we already hold.
-            // Its items were deleted with it, so leaving them would strand
-            // entries whose feed no longer exists -- they are not re-read
-            // here, so nothing else would clear them.
-            _state.update { s ->
-                s.copy(
-                    feeds = removed,
-                    buckets = s.buckets
-                        .map { b -> b.copy(items = b.items.filterNot { it.feedId == feedId }) }
-                        .filter { b -> b.items.isNotEmpty() },
-                    loading = false,
-                )
             }
         }
     }
@@ -702,7 +763,11 @@ class DaisyViewModel(app: Application) : AndroidViewModel(app) {
      * can be used inside a lock without nesting dispatchers.
      */
     private fun snapshotLocked(filterId: Long? = null): Pair<List<Feed>, List<DayBucket>> {
-        val feeds = store.loadFeeds()
+        // A removal waiting on its toast is still on disk, so it is filtered
+        // out here rather than at each publish site -- otherwise any sync or
+        // load during the window would put the row back.
+        val pending = _state.value.undoable?.feed?.id
+        val feeds = store.loadFeeds().filterNot { it.id == pending }
         val buckets = if (feeds.isEmpty()) {
             emptyList()
         } else {

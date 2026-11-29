@@ -51,8 +51,10 @@ import androidx.compose.material3.OutlinedCard
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Snackbar
+import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.SwipeToDismissBox
 import androidx.compose.material3.SwipeToDismissBoxValue
 import androidx.compose.material3.Text
@@ -216,6 +218,8 @@ fun DaisyApp(vm: DaisyViewModel = viewModel()) {
                 screen = Screen.OneFeed(feedId)
             },
             onRemoveFeed = vm::removeFeed,
+            onUndoRemove = vm::undoRemoveFeed,
+            onRemovalShown = vm::commitRemoval,
             onMoveFeed = vm::moveFeed,
             onExportOpml = { vm.exportOpml() },
             onShowAdd = { screen = Screen.Add },
@@ -441,6 +445,8 @@ private fun FeedPickerScreen(
     onShowAdd: () -> Unit,
     onOpenFeed: (Long) -> Unit,
     onRemoveFeed: (Long) -> Unit,
+    onUndoRemove: () -> Unit,
+    onRemovalShown: () -> Unit,
     onMoveFeed: (Int, Int) -> Unit,
     onExportOpml: suspend () -> String,
 ) {
@@ -450,6 +456,26 @@ private fun FeedPickerScreen(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val snackbar = remember { SnackbarHostState() }
+
+    // Undo toast for the feed just swiped away, if any.
+    //
+    // Keyed on the feed id, not on the object: state is rebuilt constantly, and
+    // keying on the whole RemovedFeed would restart the toast -- and its
+    // timeout -- on every unrelated update. showSnackbar returns when the toast
+    // leaves, whatever the reason, so the commit runs after it either way;
+    // commitRemoval is a no-op once Undo has already cleared the state.
+    val undoable = state.undoable
+    LaunchedEffect(undoable?.feed?.id) {
+        val u = undoable ?: return@LaunchedEffect
+        val result = snackbar.showSnackbar(
+            message = "Removed ${u.feed.title}",
+            actionLabel = "Undo",
+            withDismissAction = true,
+            duration = SnackbarDuration.Short,
+        )
+        if (result == SnackbarResult.ActionPerformed) onUndoRemove() else onRemovalShown()
+    }
+
     val exportLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.CreateDocument("text/x-opml"),
     ) { uri ->
