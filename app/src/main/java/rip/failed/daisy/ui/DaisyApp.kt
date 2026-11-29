@@ -649,15 +649,23 @@ private fun FeedPickerScreen(
                     // message suggests. The threshold therefore goes through
                     // positionalThreshold -- the state's own settlement rule --
                     // and the removal keys off the settled value below.
+                    //
                     // No `density` argument: that overload is the deprecated
                     // one whose only extra parameter is confirmValueChange, so
-                    // naming it drags the warning back. The two-argument
-                    // constructor is not deprecated and still takes the
-                    // threshold.
-                    val dismissState = SwipeToDismissBoxState(
-                        initialValue = SwipeToDismissBoxValue.Settled,
-                        positionalThreshold = { threshold },
-                    )
+                    // naming it drags the warning back.
+                    //
+                    // Wrapped in remember: the state holds the drag offset
+                    // and the settled value, so constructing it inline rebuilt
+                    // it every recomposition -- the finger's offset was thrown
+                    // away mid-swipe and settledValue never survived long
+                    // enough for the effect below to see it. That is what
+                    // stopped swipes removing anything.
+                    val dismissState = remember(feed.id, threshold) {
+                        SwipeToDismissBoxState(
+                            initialValue = SwipeToDismissBoxValue.Settled,
+                            positionalThreshold = { threshold },
+                        )
+                    }
                     // Fires once the row has SETTLED dismissed. settledValue,
                     // not currentValue: currentValue is the nearest anchor and
                     // moves while the finger is still down, so keying on it
