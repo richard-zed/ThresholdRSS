@@ -57,10 +57,10 @@ import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.SwipeToDismissBox
 import androidx.compose.material3.SwipeToDismissBoxValue
+import androidx.compose.material3.SwipeToDismissBoxState
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
-import androidx.compose.material3.rememberSwipeToDismissBoxState
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.Color
@@ -70,6 +70,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -635,56 +636,68 @@ private fun FeedPickerScreen(
                     // an integer so a drag shorter than a row still shows
                     // movement instead of sitting dead until it crosses over.
                     val nudge = if (isDragging) dragOffset else 0f
-                    var committed by remember(feed.id) { mutableStateOf(false) }
-                    val dismissState = rememberSwipeToDismissBoxState(
-                        // Deleting a feed is not undoable from here, so the
-                        // swipe has to be a decision rather than a gesture
-                        // that happened. The default threshold fires far too
-                        // early on a phone -- a short flick across the row
-                        // commits it -- so this demands a swipe most of the
-                        // way across, and only counts distance toward the
-                        // dismiss direction, which is end-to-start (left).
-                        // Absolute distance, not a fraction.
-                        //
-                        // `totalDistance` is not documented as the row width,
-                        // and scaling it by 0.6 -> 1/3 produced a threshold so
-                        // small that the touch-slop of a plain tap cleared it,
-                        // which is why a lightest tap deleted a feed. A fixed
-                        // 120dp cannot be reached by touch slop (~8dp) and
-                        // reads the same on every screen size.
-                        positionalThreshold = { _ -> with(density) { 120.dp.toPx() } },
-                        // Destructive, so a swipe alone does not commit it:
-                        // returning TRUE tells the box the row really is
-                        // dismissed, which parks it off-screen and lets it play
-                        // its dismissal instead of bouncing back.
-                        //
-                        // The delete is then held back for the animation, so the
-                        // row leaves on its own rather than blinking out mid
-                        // slide. The row is removed from the list only when the
-                        // body actually runs, and `committed` stops a second
-                        // callback firing it twice.
-                        confirmValueChange = { value ->
-                            if (value == SwipeToDismissBoxValue.EndToStart && !committed) {
-                                committed = true
-                                // Remove now, not after a delay.
-                                //
-                                // The delay existed to let the row finish its
-                                // dismissal before the list changed, because
-                                // the state update used to take long enough
-                                // that the two were visibly separate events.
-                                // Now that the update is in-memory it lands in
-                                // the same frame as the swipe, and
-                                // animateItem() animates the exit from there.
-                                // Keeping the delay on top of that is what
-                                // made the row snap back and then jump.
-                                onRemoveFeed(feed.id)
-                                true
-                            } else {
-                                value != SwipeToDismissBoxValue.EndToStart
-                            }
-                        },
+                    // The offset at which this row would be deleted. Fixed
+                    // distance, not a fraction of `totalDistance`: that value
+                    // is not documented as the row width, and scaling it by
+                    // 0.6 -> 1/3 once produced a threshold small enough for
+                    // the touch slop of a plain tap to clear it. 120dp cannot
+                    // be reached by slop (~8dp) and reads the same on every
+                    // screen size.
+                    val threshold = with(density) { 120.dp.toPx() }
+                    // Dynamic anchors are NOT reachable here: SwipeToDismissBoxState
+                    // exposes no anchor set and no anchoredDraggableState, so
+                    // the deprecated confirmValueChange cannot be replaced as
+                    // its message suggests. Its replacement constructor takes
+                    // (initialValue, density, positionalThreshold) only.
+                    //
+                    // So the threshold goes through positionalThreshold -- the
+                    // state's own settlement rule -- and the removal keyed off
+                    // the settled value below. No callback, nothing to veto.
+                    val dismissState = SwipeToDismissBoxState(
+                        initialValue = SwipeToDismissBoxValue.Settled,
+                        density = density,
+                        positionalThreshold = { threshold },
                     )
-
+                    // How far the row actually travelled, not where it ended
+                    // up. positionalThreshold settles a DRAG at 120dp, but a
+                    // fling can reach the dismissed anchor well short of it --
+                    // which is the accidental delete this row was designed to
+                    // prevent. The offset is sampled continuously so a fast
+                    // flick is judged on distance like any other swipe.
+                    var travel by remember(feed.id) { mutableFloatStateOf(0f) }
+                    var committed by remember(feed.id) { mutableStateOf(false) }
+                    LaunchedEffect(dismissState) {
+                        snapshotFlow { runCatching { dismissState.requireOffset() }.getOrDefault(0f) }
+                            .collect { offset ->
+                                // Peak, not the latest: the offset returns to
+                                // zero on reset, and the settled value is read
+                                // after that has already begun.
+                                if (offset < travel) travel = offset
+                            }
+                    }
+                    // Fires once the row has SETTLED dismissed. settledValue,
+                    // not currentValue: currentValue is the nearest anchor and
+                    // moves while the finger is still down, so keying on it
+                    // would remove the feed mid-swipe. `committed` stops a
+                    // recomposition from firing it twice.
+                    LaunchedEffect(dismissState.settledValue) {
+                        if (dismissState.settledValue == SwipeToDismissBoxValue.EndToStart &&
+                            !committed
+                        ) {
+                            committed = true
+                            // Negative: the dismiss direction is right-to-left.
+                            if (travel <= -threshold) {
+                                onRemoveFeed(feed.id)
+                            } else {
+                                // Short of the distance -- a fling, not a
+                                // swipe. Put the row back rather than delete
+                                // it. reset() bounces it to settled.
+                                dismissState.reset()
+                                travel = 0f
+                                committed = false
+                            }
+                        }
+                    }
                     SwipeToDismissBox(
                         state = dismissState,
                         // Slides the rows below up into the freed space instead
