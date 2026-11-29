@@ -3,7 +3,6 @@ package rip.failed.daisy.ui
 import android.app.Application
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
-import rip.failed.daisy.android.AndroidSpace
 import rip.failed.daisy.android.OkHttpFetcher
 import rip.failed.daisy.core.DayBucket
 import rip.failed.daisy.core.DayBuckets
@@ -16,7 +15,7 @@ import rip.failed.daisy.core.Fetcher
 import rip.failed.daisy.core.Item
 import rip.failed.daisy.core.Merge
 import rip.failed.daisy.core.Opml
-import rip.failed.daisy.core.Store
+import rip.failed.daisy.core.SqliteStore
 import rip.failed.daisy.core.Sync
 import rip.failed.daisy.core.TimeZoneInfo
 import kotlinx.coroutines.CancellationException
@@ -33,7 +32,6 @@ import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
-import java.io.File
 import java.util.Calendar
 import java.util.TimeZone
 
@@ -101,7 +99,7 @@ data class RemovedFeed(val feed: Feed, val index: Int)
  */
 class DaisyViewModel(app: Application) : AndroidViewModel(app) {
 
-    private val store = Store(AndroidSpace(File(app.filesDir, "store")))
+    private val store = SqliteStore(app)
     private val fetcher: Fetcher = OkHttpFetcher()
 
     /**
@@ -579,7 +577,7 @@ class DaisyViewModel(app: Application) : AndroidViewModel(app) {
      * Adds a feed unless its url is already subscribed.
      *
      * Reads the list ONCE and derives the new id from that same read. Calling
-     * [Store.nextFeedId] here would load the list a second time, and the two
+     * [SqliteStore.nextFeedId] here would load the list a second time, and the two
      * reads are not guaranteed to agree inside a single critical section --
      * the id could collide with a feed added between them. Caller holds
      * [writeLock].
