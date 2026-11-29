@@ -225,13 +225,21 @@ class SqliteStore(context: Context) {
     /**
      * The next free feed id.
      *
-     * Kept with the same signature as [Store.nextFeedId] so callers do not
-     * change. Safe despite being derived: an AUTOINCREMENT column keeps its
-     * high-water mark, so a deleted id is never handed out again and a stale
-     * item set cannot be adopted by a different feed.
+     * Read from sqlite_sequence, NOT MAX(id). After the newest feed is deleted,
+     * MAX(id) is below the AUTOINCREMENT high-water mark, so deriving from it
+     * hands out an id that a removed feed already owned -- and that feed's item
+     * rows are still in the table until the delete commits. A re-added feed
+     * then adopts the old feed's items, which is why a removed-then-readded
+     * feed showed up on the main list but not the feed list.
+     *
+     * sqlite_sequence is maintained by SQLite for exactly this reason and is
+     * never lowered by a delete.
      */
     fun nextFeedId(): Long = runCatching {
-        helper.readableDatabase.rawQuery("SELECT IFNULL(MAX(id), 0) FROM $FEEDS", null).use { c ->
+        helper.readableDatabase.rawQuery(
+            "SELECT IFNULL((SELECT seq FROM sqlite_sequence WHERE name = ?), 0)",
+            arrayOf(FEEDS),
+        ).use { c ->
             if (c.moveToFirst()) c.getLong(0) + 1L else 1L
         }
     }.getOrDefault(1L)

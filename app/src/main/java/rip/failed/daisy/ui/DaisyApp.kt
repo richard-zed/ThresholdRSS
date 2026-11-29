@@ -58,6 +58,7 @@ import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.SwipeToDismissBox
 import androidx.compose.material3.SwipeToDismissBoxValue
 import androidx.compose.material3.SwipeToDismissBoxState
+import androidx.compose.material3.rememberSwipeToDismissBoxState
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
@@ -219,7 +220,6 @@ fun DaisyApp(vm: DaisyViewModel = viewModel()) {
             },
             onRemoveFeed = vm::removeFeed,
             onUndoRemove = vm::undoRemoveFeed,
-            onRemovalShown = vm::commitRemoval,
             onMoveFeed = vm::moveFeed,
             onExportOpml = { vm.exportOpml() },
             onShowAdd = { screen = Screen.Add },
@@ -446,7 +446,6 @@ private fun FeedPickerScreen(
     onOpenFeed: (Long) -> Unit,
     onRemoveFeed: (Long) -> Unit,
     onUndoRemove: () -> Unit,
-    onRemovalShown: () -> Unit,
     onMoveFeed: (Int, Int) -> Unit,
     onExportOpml: suspend () -> String,
 ) {
@@ -459,11 +458,14 @@ private fun FeedPickerScreen(
 
     // Undo toast for the feed just swiped away, if any.
     //
-    // Keyed on the feed id, not on the object: state is rebuilt constantly, and
-    // keying on the whole RemovedFeed would restart the toast -- and its
-    // timeout -- on every unrelated update. showSnackbar returns when the toast
-    // leaves, whatever the reason, so the commit runs after it either way;
-    // commitRemoval is a no-op once Undo has already cleared the state.
+    // Presentation only. The commit is on a timer in the ViewModel, because
+    // this screen leaves composition the moment the user navigates and the
+    // toast -- and the callback that used to follow it -- went with it, leaving
+    // a feed that was gone from the list but never deleted. The toast can be
+    // dismissed or missed; the removal still commits.
+    //
+    // Keyed on the feed id rather than the object: state is rebuilt constantly
+    // and keying on RemovedFeed would restart the toast on every update.
     val undoable = state.undoable
     LaunchedEffect(undoable?.feed?.id) {
         val u = undoable ?: return@LaunchedEffect
@@ -473,11 +475,16 @@ private fun FeedPickerScreen(
             withDismissAction = true,
             duration = SnackbarDuration.Short,
         )
-        if (result == SnackbarResult.ActionPerformed) onUndoRemove() else onRemovalShown()
+        if (result == SnackbarResult.ActionPerformed) onUndoRemove()
     }
 
+    // text/xml, not text/x-opml: OPML is not a registered MIME type, and an
+    // unknown one makes the document picker ignore the .opml extension when it
+    // matches against existing files -- so it never offers to replace one and
+    // uniquifies the name to "name (1).opml" instead. The contract only sets
+    // the suggestion; the picked file's type still comes from the provider.
     val exportLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.CreateDocument("text/x-opml"),
+        ActivityResultContracts.CreateDocument("text/xml"),
     ) { uri ->
         if (uri == null) return@rememberLauncherForActivityResult
         scope.launch {
@@ -1548,12 +1555,30 @@ private fun startOfToday(): Long {
  */
 @Composable
 private fun ThemedSnackbarHost(hostState: SnackbarHostState) {
-    SnackbarHost(hostState) { data ->
-        Snackbar(
-            snackbarData = data,
-            containerColor = MaterialTheme.colorScheme.surfaceContainerHighest,
-            contentColor = MaterialTheme.colorScheme.onSurface,
-            actionColor = MaterialTheme.colorScheme.primary,
-        )
+    // Swipe-to-dismiss for EVERY snackbar, not just the ones carrying an
+    // action. M3's Snackbar only wires the drag gesture when the data has a
+    // dismissAction, so a plain "Exported" toast could not be flicked away at
+    // all. Dismissing through currentSnackbarData works for both shapes and
+    // needs no extra button.
+    val swipeState = rememberSwipeToDismissBoxState()
+    LaunchedEffect(swipeState.settledValue) {
+        if (swipeState.settledValue == SwipeToDismissBoxValue.EndToStart) {
+            hostState.currentSnackbarData?.dismiss()
+            swipeState.snapTo(SwipeToDismissBoxValue.Settled)
+        }
+    }
+    SwipeToDismissBox(
+        state = swipeState,
+        enableDismissFromStartToEnd = false,
+        backgroundContent = {},
+    ) {
+        SnackbarHost(hostState) { data ->
+            Snackbar(
+                snackbarData = data,
+                containerColor = MaterialTheme.colorScheme.surfaceContainerHighest,
+                contentColor = MaterialTheme.colorScheme.onSurface,
+                actionColor = MaterialTheme.colorScheme.primary,
+            )
+        }
     }
 }

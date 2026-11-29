@@ -20,7 +20,9 @@ import rip.failed.daisy.core.Sync
 import rip.failed.daisy.core.TimeZoneInfo
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -100,10 +102,27 @@ data class RemovedFeed(val feed: Feed, val index: Int)
 class DaisyViewModel(app: Application) : AndroidViewModel(app) {
 
     private val store = SqliteStore(app)
+
+    /**
+     * The pending-removal timer.
+     *
+     * Lives here, not in the composition: the undo toast belongs to the feed
+     * picker, and navigating away tore that composable down mid-toast, which
+     * cancelled showSnackbar and left onRemovalShown uncalled. The feed then
+     * stayed removed from the list -- filtered out in memory -- while its files
+     * were never deleted, so it could never be recovered either way. The commit
+     * must not depend on a screen staying on.
+     */
+    private var removalJob: Job? = null
+
+    private companion object {
+        /** How long Undo stays available. Matches SnackbarDuration.Short. */
+        const val UNDO_WINDOW_MS = 4_000L
+    }
     private val fetcher: Fetcher = OkHttpFetcher()
 
     /**
-     * Serialises every write to meta.json.
+     * Serialises every write to the store's feed table.
      *
      * The item files are per-feed and need no lock. The feed list is one file
      * rewritten by both sync and remove, so an interleaved read-modify-write
@@ -199,7 +218,7 @@ class DaisyViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch {
             _state.update { it.copy(syncing = true, message = null) }
             // The feed list is read from DISK here, under the lock, not off
-            // state before the coroutine starts. subscribe() writes meta.json
+            // state before the coroutine starts. subscribe() writes the feed row
             // and the state publish that follows it is a separate update, so
             // a refresh fired immediately after adding a feed could capture
             // the pre-add list from state, find nothing new to fetch, and
@@ -267,7 +286,7 @@ class DaisyViewModel(app: Application) : AndroidViewModel(app) {
         // produce one map. Only the refreshed columns are needed: the merge
         // below re-reads disk for everything else.
         //
-        // Each feed used to re-read and rewrite meta.json inside the loop,
+        // Each feed used to re-read and rewrite the whole feed list in the loop,
         // which is a read-modify-write of the entire list per feed; the last
         // writer otherwise wins and silently discards the others' lastFetched.
         val refreshed = HashMap<Long, Feed>(feeds.size)
@@ -576,19 +595,20 @@ class DaisyViewModel(app: Application) : AndroidViewModel(app) {
     /**
      * Adds a feed unless its url is already subscribed.
      *
-     * Reads the list ONCE and derives the new id from that same read. Calling
-     * [SqliteStore.nextFeedId] here would load the list a second time, and the two
-     * reads are not guaranteed to agree inside a single critical section --
-     * the id could collide with a feed added between them. Caller holds
-     * [writeLock].
+     * The id comes from [SqliteStore.nextFeedId], which reads SQLite's sequence
+     * table rather than the feed list. Deriving it from the list's maximum was
+     * wrong: deleting the newest feed lowers that maximum below the id the
+     * sequence will never reissue, so a re-add could take an id whose item rows
+     * were still present -- the new feed inherited the old feed's items.
+     *
+     * Safe to read twice: the caller holds [writeLock], so no write can land
+     * between the duplicate check and the insert.
      */
     private fun subscribe(feedUrl: String, title: String?): Feed? {
         val feeds = store.loadFeeds()
         if (feeds.any { it.url == feedUrl }) return null
 
-        // Ids are never reused, so a stale items file cannot be adopted by a
-        // different feed after a remove/re-add cycle.
-        val id = (feeds.maxOfOrNull { it.id } ?: 0L) + 1L
+        val id = store.nextFeedId()
         val feed = Feed(
             id = id,
             url = feedUrl,
@@ -661,10 +681,20 @@ class DaisyViewModel(app: Application) : AndroidViewModel(app) {
         }
 
         if (previous != null) deleteFiles(previous.feed.id)
+
+        // Started here rather than when the snackbar is shown: the snackbar is
+        // a view of this, not the clock that drives it.
+        removalJob?.cancel()
+        removalJob = viewModelScope.launch {
+            delay(UNDO_WINDOW_MS)
+            commitRemoval()
+        }
     }
 
     /** Puts the most recent removal back, row and all, without touching disk. */
     fun undoRemoveFeed() {
+        removalJob?.cancel()
+        removalJob = null
         _state.update { s ->
             val u = s.undoable ?: return@update s
             val feeds = s.feeds.toMutableList()
@@ -686,7 +716,13 @@ class DaisyViewModel(app: Application) : AndroidViewModel(app) {
      * is also what makes Undo win a race against the timeout.
      */
     fun commitRemoval() {
-        val u = _state.value.undoable ?: return
+        // Not cancelled here: the timeout path calls this FROM removalJob, and
+        // cancelling the calling coroutine mid-body would drop the delete.
+        // A late call is harmless -- undoable is already null and this returns.
+        val u = _state.value.undoable ?: run {
+            removalJob = null
+            return
+        }
         _state.update { it.copy(undoable = null) }
         deleteFiles(u.feed.id)
     }
@@ -714,10 +750,10 @@ class DaisyViewModel(app: Application) : AndroidViewModel(app) {
     /**
      * Reorders the feed list, moving the feed at [from] to [to].
      *
-     * The list is the stored order -- there is no sort key -- so this is a
-     * plain rewrite of the collection and the new order survives a restart
-     * for free. Same lock as [removeFeed]: it is a read-modify-write of
-     * meta.json, and an unlocked read here would resurrect a removed feed or
+     * The list is the stored order -- carried in the table's position column --
+     * so this is a plain rewrite of the collection and the new order survives a
+     * restart for free. Same lock as [removeFeed]: it is a read-modify-write of
+     * the feed list, and an unlocked read here would resurrect a removed feed or
      * drop a concurrent subscribe.
      *
      * Guarded rather than trusting the caller: a lazy list can send an index
