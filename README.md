@@ -17,7 +17,7 @@ A simple RSS and Atom reader for Android.
 
 ## Build
 
-Requires JDK 21 and the Android SDK with platform 37.
+Requires JDK 21 and the Android SDK with platform 37.2.
 
 ```sh
 ./gradlew assembleRelease
