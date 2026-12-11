@@ -27,7 +27,11 @@ android {
     }
 
     namespace = "rip.failed.daisy"
-    compileSdk = 37
+    compileSdk {
+        version = release(37) {
+            minorApiLevel = 2
+        }
+    }
 
     defaultConfig {
         applicationId = "rip.failed.daisy"
