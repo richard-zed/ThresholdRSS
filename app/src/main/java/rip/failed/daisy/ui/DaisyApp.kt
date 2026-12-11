@@ -31,6 +31,7 @@ import kotlin.math.roundToInt
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -43,6 +44,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.List
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material3.Button
@@ -50,6 +52,7 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.ListItem
 import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.MaterialTheme
@@ -167,7 +170,9 @@ fun DaisyApp(vm: DaisyViewModel = viewModel()) {
     // Keeping the page count at 3 is what lets the pager index and the bar's
     // selected tab stay the same number -- a fourth page would need a mapping
     // between them, and that mapping is the thing that drifts.
-    val pager = rememberPagerState(pageCount = { 3 })
+    // Opens on the articles page, which is what the app is for. Page 0 is the
+    // feed picker and is a question about feeds, not the first thing to read.
+    val pager = rememberPagerState(initialPage = 1, pageCount = { 3 })
 
     // Tab clicks move the pager rather than setting `screen` directly, so the
     // page is the single source of truth for which tab is showing. Declared
@@ -768,7 +773,7 @@ private fun FeedPickerScreen(
                     // every swipe read as "too short" and reset.
                     var committed by remember(feed.id) { mutableStateOf(false) }
                     LaunchedEffect(dismissState.settledValue) {
-                        if (dismissState.settledValue == SwipeToDismissBoxValue.EndToStart &&
+                        if (dismissState.settledValue == SwipeToDismissBoxValue.StartToEnd &&
                             !committed
                         ) {
                             committed = true
@@ -859,14 +864,19 @@ private fun FeedPickerScreen(
                                     },
                                 )
                             },
-                        enableDismissFromStartToEnd = false,
+                        // Remove is a RIGHT swipe (StartToEnd), not left.
+                        // Left is where the pager and the platform back gesture
+                        // both live, so a left swipe on a row fought the page
+                        // transition. Right is unclaimed -- the feed picker has
+                        // no horizontal scroll of its own.
+                        enableDismissFromEndToStart = false,
                         backgroundContent = {
                             Box(
                                 Modifier
                                     .fillMaxSize()
                                     .background(MaterialTheme.colorScheme.errorContainer)
                                     .padding(horizontal = 24.dp),
-                                Alignment.CenterEnd,
+                                Alignment.CenterStart,
                             ) {
                                 Text(
                                     "Remove",
@@ -1672,12 +1682,55 @@ private fun ThemedSnackbarHost(hostState: SnackbarHostState, modifier: Modifier 
         backgroundContent = {},
     ) {
         SnackbarHost(hostState) { data ->
+            // Built by hand rather than Snackbar(snackbarData = data).
+            //
+            // That overload puts the message, the action and the X into one
+            // row whose alignment depends on which of the three are present:
+            // with both an action and a dismiss action M3 places them in a
+            // trailing Row, and the message no longer takes the leftover
+            // space, so Undo floated instead of sitting against the right
+            // edge. Composing the row here makes the weight explicit -- the
+            // text takes everything, the buttons sit at the end.
             Snackbar(
-                snackbarData = data,
                 containerColor = MaterialTheme.colorScheme.surfaceContainerHighest,
                 contentColor = MaterialTheme.colorScheme.onSurface,
-                actionColor = MaterialTheme.colorScheme.primary,
-            )
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        text = data.visuals.message,
+                        style = MaterialTheme.typography.bodyMedium,
+                        modifier = Modifier.weight(1f),
+                    )
+                    data.visuals.actionLabel?.let { label ->
+                        // Height capped at 40dp. Both this and the X are 48dp
+                        // touch targets by default, which made the bar taller
+                        // than the M3 layout it replaced -- the snackbar is
+                        // one or two lines of text and should stay that size.
+                        TextButton(
+                            onClick = { data.performAction() },
+                            modifier = Modifier.heightIn(min = 40.dp),
+                        ) {
+                            Text(
+                                label,
+                                color = MaterialTheme.colorScheme.primary,
+                                style = MaterialTheme.typography.labelLarge,
+                            )
+                        }
+                    }
+                    if (data.visuals.withDismissAction) {
+                        IconButton(
+                            onClick = { data.dismiss() },
+                            modifier = Modifier.size(40.dp),
+                        ) {
+                            Icon(
+                                Icons.Filled.Close,
+                                contentDescription = "Dismiss",
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+                }
+            }
         }
     }
 }
