@@ -45,7 +45,6 @@ import androidx.compose.material.icons.automirrored.filled.List
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Home
-import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -294,7 +293,13 @@ fun DaisyApp(vm: DaisyViewModel = viewModel()) {
             // The bar and back still leave.
             HorizontalPager(
                 state = pager,
-                modifier = Modifier.fillMaxSize(),
+                // Bottom padding instead of a per-screen bar: the bar is drawn
+                // once below, so it cannot move as pages change. Each page
+                // previously carried its own DestinationBar inside its own
+                // Scaffold, which is why the dock appeared to shift.
+                // Only the bar's 64dp. The bar applies navigationBarsPadding()
+                // itself, so adding the inset here too would double it.
+                modifier = Modifier.fillMaxSize().padding(bottom = 64.dp),
                 userScrollEnabled = screen !is Screen.OneFeed,
             ) { page ->
                 when (page) {
@@ -368,6 +373,19 @@ fun DaisyApp(vm: DaisyViewModel = viewModel()) {
             }
         }
 
+        // One bar for the whole pager, outside it, so paging does not rebuild
+        // or move it. Hidden while an article is open -- ArticleScreen carries
+        // its own bar in its Scaffold.
+        if (entry == null) {
+            DestinationBar(
+                current = screen,
+                onShowFeeds = { goTo(0) },
+                onShowAll = { goTo(1) },
+                onShowAdd = { goTo(2) },
+                modifier = Modifier.align(Alignment.BottomCenter),
+            )
+        }
+
         ThemedSnackbarHost(snackbar, Modifier.align(Alignment.BottomCenter))
     }
 }
@@ -436,16 +454,7 @@ private fun FeedListScreen(
 
     val oneFeed = screen as? Screen.OneFeed
 
-    Scaffold(
-        bottomBar = {
-            DestinationBar(
-                current = screen,
-                onShowFeeds = onShowFeeds,
-                onShowAll = onShowAll,
-                onShowAdd = onShowAdd,
-            )
-        },
-    ) { padding ->
+    Scaffold { padding ->
         PullToRefreshBox(
             isRefreshing = pullRefreshing || startupSync,
             onRefresh = {
@@ -586,19 +595,7 @@ private fun FeedPickerScreen(
         }
     }
 
-    Scaffold(
-        // The same bar as every other top-level screen. "Back" was a row of
-        // text that only this screen had; the bar's Home tab does the same
-        // job in the place the user already looks for it.
-        bottomBar = {
-            DestinationBar(
-                current = Screen.Feeds,
-                onShowFeeds = {},
-                onShowAll = onShowAll,
-                onShowAdd = onShowAdd,
-            )
-        },
-    ) { padding ->
+    Scaffold { padding ->
         Column(Modifier.padding(padding).fillMaxSize()) {
         if (state.feeds.isEmpty()) {
             Box(Modifier.weight(1f).fillMaxWidth(), Alignment.Center) {
@@ -781,12 +778,6 @@ private fun FeedPickerScreen(
                             // and should not steal the tap that opens a feed.
                             trailingContent = {
                                 Row(verticalAlignment = Alignment.CenterVertically) {
-                                    Icon(
-                                        imageVector = Icons.Default.Menu,
-                                        contentDescription = null,
-                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        modifier = Modifier.size(20.dp),
-                                    )
                                     // Remove is a button, not a swipe. The row
                                     // used to be a SwipeToDismissBox, whose
                                     // drag detector claimed horizontal gestures
@@ -950,16 +941,7 @@ private fun AddFeedScreen(
     val busy = discover is DiscoverState.Looking
     val canSubmit = text.isNotBlank() && !busy
 
-    Scaffold(
-        bottomBar = {
-            DestinationBar(
-                current = Screen.Add,
-                onShowFeeds = onShowFeeds,
-                onShowAll = onShowAll,
-                onShowAdd = {},
-            )
-        },
-    ) { padding ->
+    Scaffold { padding ->
         Column(
             Modifier
                 .padding(padding)
@@ -1113,6 +1095,7 @@ private fun DestinationBar(
     onShowFeeds: () -> Unit,
     onShowAll: () -> Unit,
     onShowAdd: () -> Unit,
+    modifier: Modifier = Modifier,
 ) {
     // Compact by hand rather than NavigationBar: the stock bar pads ~80dp
     // tall with generous horizontal insets on every item, which is a lot of
@@ -1134,7 +1117,7 @@ private fun DestinationBar(
     // the other way round: height sets the CONTENT row, and the insets are
     // added on top of that height rather than eaten from it.
     Box(
-        Modifier
+        modifier
             .fillMaxWidth()
             .background(MaterialTheme.colorScheme.surfaceContainer),
     ) {
