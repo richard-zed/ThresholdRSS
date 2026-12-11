@@ -590,6 +590,20 @@ class DaisyViewModel(app: Application) : AndroidViewModel(app) {
         _state.update { it.copy(message = null) }
     }
 
+    /**
+     * Raises a one-shot toast.
+     *
+     * Screens post here instead of calling SnackbarHostState.showSnackbar
+     * themselves. A screen that suspends on the host loses the toast when it
+     * leaves composition, which is the whole reason the undo toast was moved to
+     * the root -- and the same applied to every message a screen raised about
+     * itself. Going through state means the toast is owned by the root effect,
+     * which no screen change can cancel.
+     */
+    fun postMessage(text: String) {
+        _state.update { it.copy(message = text) }
+    }
+
     /** True if added, false if already subscribed. */
     /**
      * Adds a feed unless its url is already subscribed.

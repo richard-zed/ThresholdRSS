@@ -205,6 +205,22 @@ fun DaisyApp(vm: DaisyViewModel = viewModel()) {
         if (result == SnackbarResult.ActionPerformed) vm.undoRemoveFeed()
     }
 
+    // Every one-shot message, raised from the root.
+    //
+    // This used to live in FeedListScreen, which meant a message posted just as
+    // the user navigated was cancelled mid-suspension and never seen. Same
+    // fault the undo toast had. Keyed on the text: two identical messages in a
+    // row are one toast, which is the right outcome for a repeated sync failure.
+    //
+    // Clearing after the suspension, not before, so the toast has actually been
+    // shown before the field empties -- otherwise a recomposition in between
+    // re-fires this and the same message appears twice.
+    LaunchedEffect(state.message) {
+        val m = state.message ?: return@LaunchedEffect
+        snackbar.toast(m)
+        vm.dismissMessage()
+    }
+
     val entry = openEntry
 
     // The one snackbar host, overlaying whatever screen is showing. Snackbars
@@ -241,7 +257,7 @@ fun DaisyApp(vm: DaisyViewModel = viewModel()) {
 
         screen is Screen.Add -> AddFeedScreen(
             discover = state.discover,
-            snackbar = snackbar,
+            onMessage = vm::postMessage,
             onFind = vm::findFeed,
             onConfirm = vm::confirmAdd,
             onDismissDiscover = vm::dismissDiscover,
@@ -256,7 +272,7 @@ fun DaisyApp(vm: DaisyViewModel = viewModel()) {
 
         screen is Screen.Feeds -> FeedPickerScreen(
             state = state,
-            snackbar = snackbar,
+            onMessage = vm::postMessage,
             onShowAll = {
                 vm.selectFeed(null)
                 screen = Screen.All
@@ -274,7 +290,6 @@ fun DaisyApp(vm: DaisyViewModel = viewModel()) {
         else -> FeedListScreen(
             state = state,
             screen = screen,
-            snackbar = snackbar,
             listState = feedListState,
             onSync = vm::sync,
             onShowAll = {
@@ -288,7 +303,6 @@ fun DaisyApp(vm: DaisyViewModel = viewModel()) {
             },
             onShowFeeds = { screen = Screen.Feeds },
             onShowAdd = { screen = Screen.Add },
-            onMessageShown = vm::dismissMessage,
         )
     }
 
@@ -301,7 +315,6 @@ fun DaisyApp(vm: DaisyViewModel = viewModel()) {
 private fun FeedListScreen(
     state: UiState,
     screen: Screen,
-    snackbar: SnackbarHostState,
     listState: LazyListState,
     onSync: () -> Unit,
     onShowAll: () -> Unit,
@@ -309,22 +322,7 @@ private fun FeedListScreen(
     onOpenFeed: (Long) -> Unit,
     onShowFeeds: () -> Unit,
     onShowAdd: () -> Unit,
-    onMessageShown: () -> Unit,
 ) {
-    val scope = rememberCoroutineScope()
-    val context = LocalContext.current
-
-    // One-shot. Clearing the field is not optional: UiState.message has no
-    // timer, so without the dismiss call this effect re-fires on every
-    // recomposition that touches `state` -- the same snackbar, again and again,
-    // for the rest of the session. showSnackbar suspends until the toast is
-    // gone, which is why the clear goes after it rather than before.
-    LaunchedEffect(state.message) {
-        val m = state.message ?: return@LaunchedEffect
-        snackbar.showSnackbar(m)
-        onMessageShown()
-    }
-
     // Pull-to-refresh reports through this flag rather than reading
     // `state.syncing` directly. The spinner has to retract when the sync
     // finishes, and `state.syncing` clears in a finally block a frame later --
@@ -490,7 +488,7 @@ private fun FeedListScreen(
 @Composable
 private fun FeedPickerScreen(
     state: UiState,
-    snackbar: SnackbarHostState,
+    onMessage: (String) -> Unit,
     onShowAll: () -> Unit,
     onShowAdd: () -> Unit,
     onOpenFeed: (Long) -> Unit,
@@ -522,7 +520,7 @@ private fun FeedPickerScreen(
                     }
                 }.isSuccess
             }
-            snackbar.showSnackbar(if (ok) "Exported" else "Could not write that file")
+            onMessage(if (ok) "Exported" else "Could not write that file")
         }
     }
 
@@ -952,7 +950,7 @@ private fun FeedPickerScreen(
 @Composable
 private fun AddFeedScreen(
     discover: DiscoverState,
-    snackbar: SnackbarHostState,
+    onMessage: (String) -> Unit,
     onFind: (String) -> Unit,
     onConfirm: () -> Unit,
     onDismissDiscover: () -> Unit,
@@ -978,7 +976,7 @@ private fun AddFeedScreen(
                 }.getOrNull()
             }
             if (body == null) {
-                snackbar.showSnackbar("Could not read that file")
+                onMessage("Could not read that file")
             } else {
                 onImportOpml(body)
                 onBack()
@@ -1563,6 +1561,17 @@ private fun startOfToday(): Long {
     cal.set(java.util.Calendar.SECOND, 0)
     cal.set(java.util.Calendar.MILLISECOND, 0)
     return cal.timeInMillis
+}
+
+private suspend fun SnackbarHostState.toast(message: String) {
+    // withDismissAction is what makes every toast swipeable: M3 only attaches
+    // the drag gesture when the data carries one, so a plain "Exported" could
+    // not be flicked away while "Removed X" could.
+    showSnackbar(
+        message = message,
+        withDismissAction = true,
+        duration = SnackbarDuration.Short,
+    )
 }
 
 /**
