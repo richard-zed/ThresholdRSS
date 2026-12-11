@@ -6,7 +6,10 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -130,6 +133,8 @@ private sealed interface Screen {
     data object Add : Screen
 }
 
+// settledPage on the pager is still experimental at this Compose version.
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun DaisyApp(vm: DaisyViewModel = viewModel()) {
     val state by vm.state.collectAsStateWithLifecycle()
@@ -157,28 +162,62 @@ fun DaisyApp(vm: DaisyViewModel = viewModel()) {
     // than creating their own.
     val snackbar = remember { SnackbarHostState() }
 
-    // Every screen above All pops to All. Attempting to leave the app from a
-    // sub-screen instead would close it, which is not what a top bar's back
-    // arrow does.
+    // The three top-level destinations, in bottom-bar order. OneFeed is not a
+    // page: opening a feed is a detail of Feeds, so it renders on Feeds' page.
+    // Keeping the page count at 3 is what lets the pager index and the bar's
+    // selected tab stay the same number -- a fourth page would need a mapping
+    // between them, and that mapping is the thing that drifts.
+    val pager = rememberPagerState(pageCount = { 3 })
+
+    // Tab clicks move the pager rather than setting `screen` directly, so the
+    // page is the single source of truth for which tab is showing. Declared
+    // here because BackHandler below needs the same scope.
+    val scope = rememberCoroutineScope()
+    fun goTo(page: Int) {
+        vm.selectFeed(null)
+        scope.launch { pager.animateScrollToPage(page) }
+    }
+
+    // Back unwinds one level, then leaves the app from Home.
     //
-    // The filter has to be cleared with the screen. Every explicit "go home"
-    // button already called selectFeed(null), but back did not -- so backing
-    // out of one feed's view landed on All while the list stayed filtered to
-    // that feed, and tapping Add then confirming a feed left you looking at
-    // the old one. The screen and the filter are two halves of one piece of
-    // navigation state and cannot be changed separately.
-    // Enabled while an article is open as well as while a sub-screen is.
-    // An article opened from the merged list leaves `screen` on All, so the
-    // old condition was false and the system back closed the whole app
-    // instead of returning to the list. ArticleScreen has its own handler for
-    // the same gesture; both call the same close, and Compose uses the
-    // innermost enabled one, so they cannot disagree about the destination.
-    BackHandler(enabled = screen != Screen.All || openEntry != null) {
-        if (openEntry != null) {
-            openEntry = null
-        } else {
-            screen = Screen.All
-            vm.selectFeed(null)
+    // Three levels now, because the pager added a destination: an open article,
+    // then an open feed, then whatever page is showing, then Home. Before the
+    // pager, back from any sub-screen went to All in one step -- which was
+    // right when the only way between top-level screens was the bar.
+    //
+    // Disabled entirely at Home with no article open, so the platform closes
+    // the app rather than this swallowing the gesture and doing nothing.
+    BackHandler(enabled = openEntry != null || screen !is Screen.All || pager.currentPage != 1) {
+        when {
+            openEntry != null -> openEntry = null
+            // Inside a feed: back to the picker, still on the Feeds page. The
+            // filter is cleared with it -- leaving it set is what made tapping
+            // Add and confirming a feed land you back on the old one.
+            screen is Screen.OneFeed -> {
+                vm.selectFeed(null)
+                screen = Screen.Feeds
+            }
+            else -> {
+                vm.selectFeed(null)
+                screen = Screen.All
+                scope.launch { pager.animateScrollToPage(1) }
+            }
+        }
+    }
+
+    // A swipe settles the pager without going through goTo, so `screen` would
+    // keep describing the page the user left. Derived on settle, not on scroll:
+    // during the drag currentPage is still the old one and snapping `screen` to
+    // it would fight the gesture.
+    //
+    // OneFeed is skipped -- swiping is disabled by the page anyway, but a
+    // settle can still fire, and it must not silently drop the filter.
+    LaunchedEffect(pager.settledPage) {
+        if (openEntry != null) return@LaunchedEffect
+        screen = when (pager.settledPage) {
+            0 -> if (screen is Screen.OneFeed) screen else Screen.Feeds
+            1 -> Screen.All
+            else -> Screen.Add
         }
     }
 
@@ -228,85 +267,104 @@ fun DaisyApp(vm: DaisyViewModel = viewModel()) {
     // screen's Scaffold changes nothing visually while letting a toast outlive
     // a screen change.
     Box(Modifier.fillMaxSize()) {
-    when {
-        entry != null -> ArticleScreen(
-            item = entry,
-            onBack = { openEntry = null },
-            // Resolved here because ArticleScreen only has the Item, and the
-            // title and favicon live on the Feed. Same lookup ItemRow does.
-            feed = state.feeds.firstOrNull { it.id == entry.feedId },
-            // Home: the merged list is where this was opened from, and it is
-            // the destination this article belongs to.
-            bar = {
-                DestinationBar(
-                    current = Screen.All,
-                    // Clearing openEntry is what actually leaves the article:
-                    // `entry != null` is tested first, so setting the screen
-                    // alone changed nothing and the Feeds button looked dead.
-                    // All and Add cleared it; this one did not.
-                    onShowFeeds = { openEntry = null; screen = Screen.Feeds },
-                    onShowAll = {
-                        openEntry = null
-                        vm.selectFeed(null)
-                        screen = Screen.All
-                    },
-                    onShowAdd = { openEntry = null; screen = Screen.Add },
-                )
-            },
-        )
+        // Articles cover everything; the pager stays composed underneath so a
+        // return lands back on the same page and scroll position.
+        if (entry != null) {
+            ArticleScreen(
+                item = entry,
+                onBack = { openEntry = null },
+                feed = state.feeds.firstOrNull { it.id == entry.feedId },
+                bar = {
+                    DestinationBar(
+                        current = Screen.All,
+                        onShowFeeds = { openEntry = null; goTo(0) },
+                        onShowAll = { openEntry = null; goTo(1) },
+                        onShowAdd = { openEntry = null; goTo(2) },
+                    )
+                },
+            )
+        } else {
+            // userScrollEnabled is off while a feed's entries are showing: that
+            // page is a detail one level down, so swiping out of it sideways
+            // would skip the picker entirely with no way back to it by gesture.
+            // The bar and back still leave.
+            HorizontalPager(
+                state = pager,
+                modifier = Modifier.fillMaxSize(),
+                userScrollEnabled = screen !is Screen.OneFeed,
+            ) { page ->
+                when (page) {
+                    // Feeds, and one feed's entries as a detail of it. The
+                    // picker is what you land on; selecting a feed swaps the
+                    // page content without changing the page, so swiping away
+                    // and back returns to the filtered list.
+                    0 -> if (screen is Screen.OneFeed) {
+                        FeedListScreen(
+                            state = state,
+                            screen = screen,
+                            listState = feedListState,
+                            onSync = vm::sync,
+                            onShowAll = { goTo(1) },
+                            onOpenEntry = { openEntry = it },
+                            onOpenFeed = { feedId ->
+                                vm.selectFeed(feedId)
+                                screen = Screen.OneFeed(feedId)
+                            },
+                            onShowFeeds = { vm.selectFeed(null); screen = Screen.Feeds },
+                            onShowAdd = { goTo(2) },
+                        )
+                    } else {
+                        FeedPickerScreen(
+                            state = state,
+                            onMessage = vm::postMessage,
+                            onShowAll = { goTo(1) },
+                            onOpenFeed = { feedId ->
+                                vm.selectFeed(feedId)
+                                screen = Screen.OneFeed(feedId)
+                            },
+                            onRemoveFeed = vm::removeFeed,
+                            onMoveFeed = vm::moveFeed,
+                            onExportOpml = { vm.exportOpml() },
+                            onShowAdd = { goTo(2) },
+                        )
+                    }
 
-        screen is Screen.Add -> AddFeedScreen(
-            discover = state.discover,
-            onMessage = vm::postMessage,
-            onFind = vm::findFeed,
-            onConfirm = vm::confirmAdd,
-            onDismissDiscover = vm::dismissDiscover,
-            onImportOpml = { body -> vm.importOpml(body) },
-            onBack = { screen = Screen.All },
-            onShowAll = {
-                vm.selectFeed(null)
-                screen = Screen.All
-            },
-            onShowFeeds = { screen = Screen.Feeds },
-        )
+                    1 -> FeedListScreen(
+                        state = state,
+                        screen = Screen.All,
+                        listState = feedListState,
+                        onSync = vm::sync,
+                        onShowAll = { vm.selectFeed(null); screen = Screen.All },
+                        onOpenEntry = { openEntry = it },
+                        // A feed opened from the merged list moves to the Feeds
+                        // page, because OneFeed renders there. Leaving the pager
+                        // on Home while `screen` says OneFeed would light the
+                        // wrong tab and send back to the wrong place.
+                        onOpenFeed = { feedId ->
+                            vm.selectFeed(feedId)
+                            screen = Screen.OneFeed(feedId)
+                            scope.launch { pager.animateScrollToPage(0) }
+                        },
+                        onShowFeeds = { goTo(0) },
+                        onShowAdd = { goTo(2) },
+                    )
 
-        screen is Screen.Feeds -> FeedPickerScreen(
-            state = state,
-            onMessage = vm::postMessage,
-            onShowAll = {
-                vm.selectFeed(null)
-                screen = Screen.All
-            },
-            onOpenFeed = { feedId ->
-                vm.selectFeed(feedId)
-                screen = Screen.OneFeed(feedId)
-            },
-            onRemoveFeed = vm::removeFeed,
-            onMoveFeed = vm::moveFeed,
-            onExportOpml = { vm.exportOpml() },
-            onShowAdd = { screen = Screen.Add },
-        )
+                    else -> AddFeedScreen(
+                        discover = state.discover,
+                        onMessage = vm::postMessage,
+                        onFind = vm::findFeed,
+                        onConfirm = vm::confirmAdd,
+                        onDismissDiscover = vm::dismissDiscover,
+                        onImportOpml = { body -> vm.importOpml(body) },
+                        onBack = { goTo(1) },
+                        onShowAll = { goTo(1) },
+                        onShowFeeds = { goTo(0) },
+                    )
+                }
+            }
+        }
 
-        else -> FeedListScreen(
-            state = state,
-            screen = screen,
-            listState = feedListState,
-            onSync = vm::sync,
-            onShowAll = {
-                vm.selectFeed(null)
-                screen = Screen.All
-            },
-            onOpenEntry = { openEntry = it },
-            onOpenFeed = { feedId ->
-                vm.selectFeed(feedId)
-                screen = Screen.OneFeed(feedId)
-            },
-            onShowFeeds = { screen = Screen.Feeds },
-            onShowAdd = { screen = Screen.Add },
-        )
-    }
-
-    ThemedSnackbarHost(snackbar, Modifier.align(Alignment.BottomCenter))
+        ThemedSnackbarHost(snackbar, Modifier.align(Alignment.BottomCenter))
     }
 }
 
