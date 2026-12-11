@@ -22,7 +22,6 @@ import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.layout.offset
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.zIndex
 import androidx.compose.runtime.mutableFloatStateOf
@@ -107,7 +106,7 @@ import kotlinx.coroutines.withContext
 /**
  * How long a removed feed's row is left alone before it is actually deleted.
  *
- * The row is swiped away by [SwipeToDismissBox], which animates. Deleting from
+ * The row is removed by its trailing X button. Deleting from
  * the list at the same moment cancels that animation, because the row stops
  * existing part-way through it. Holding the delete back for the animation's own
  * duration lets the row finish leaving before it is told to go.
@@ -614,10 +613,8 @@ private fun FeedPickerScreen(
             // vertically and the list reorders when it crosses a row boundary.
             //
             // The index bookkeeping is done here rather than with a library
-            // because the rows are simultaneously swipe-to-dismiss targets, so
-            // the drag has to stay strictly vertical: a horizontal drag must
-            // fall through to SwipeToDismissBox untouched, which is why only
-            // dy is consumed.
+            // because only dy is consumed: the row is inside a pager, so a
+            // horizontal drag has to stay unclaimed and reach the pager.
             val listState = rememberLazyListState()
             var draggingKey by remember { mutableStateOf<String?>(null) }
             var dragOffset by remember { mutableFloatStateOf(0f) }
@@ -632,9 +629,6 @@ private fun FeedPickerScreen(
             // the row under the finger is the one being moved, so an indicator
             // on it would say nothing about where it is going.
             var dropIndex by remember { mutableStateOf<Int?>(null) }
-            // Needed for the swipe threshold, which is a fixed dp distance
-            // rather than a fraction of a value it does not define.
-            val density = LocalDensity.current
 
             fun rowHeightPx(): Float {
                 val info = listState.layoutInfo
@@ -728,165 +722,7 @@ private fun FeedPickerScreen(
                     // an integer so a drag shorter than a row still shows
                     // movement instead of sitting dead until it crosses over.
                     val nudge = if (isDragging) dragOffset else 0f
-                    // The offset at which this row would be deleted. Fixed
-                    // distance, not a fraction of `totalDistance`: that value
-                    // is not documented as the row width, and scaling it by
-                    // 0.6 -> 1/3 once produced a threshold small enough for
-                    // the touch slop of a plain tap to clear it. 120dp cannot
-                    // be reached by slop (~8dp) and reads the same on every
-                    // screen size.
-                    val threshold = with(density) { 120.dp.toPx() }
-                    // Dynamic anchors are NOT reachable here: SwipeToDismissBoxState
-                    // exposes no anchor set and no anchoredDraggableState, so
-                    // confirmValueChange cannot be replaced as the deprecation
-                    // message suggests. The threshold therefore goes through
-                    // positionalThreshold -- the state's own settlement rule --
-                    // and the removal keys off the settled value below.
-                    //
-                    // No `density` argument: that overload is the deprecated
-                    // one whose only extra parameter is confirmValueChange, so
-                    // naming it drags the warning back.
-                    //
-                    // Wrapped in remember: the state holds the drag offset
-                    // and the settled value, so constructing it inline rebuilt
-                    // it every recomposition -- the finger's offset was thrown
-                    // away mid-swipe and settledValue never survived long
-                    // enough for the effect below to see it. That is what
-                    // stopped swipes removing anything.
-                    val dismissState = remember(feed.id, threshold) {
-                        SwipeToDismissBoxState(
-                            initialValue = SwipeToDismissBoxValue.Settled,
-                            positionalThreshold = { threshold },
-                        )
-                    }
-                    // Fires once the row has SETTLED dismissed. settledValue,
-                    // not currentValue: currentValue is the nearest anchor and
-                    // moves while the finger is still down, so keying on it
-                    // would remove the feed mid-swipe. `committed` stops a
-                    // recomposition from firing it twice.
-                    //
-                    // No extra distance check: positionalThreshold above is
-                    // what makes a short drag spring back, so reaching this
-                    // anchor is already the proof. A separate peak-offset
-                    // guard was tried and rejected -- requireOffset() is not
-                    // snapshot-observable, so snapshotFlow emitted once and
-                    // every swipe read as "too short" and reset.
-                    var committed by remember(feed.id) { mutableStateOf(false) }
-                    LaunchedEffect(dismissState.settledValue) {
-                        if (dismissState.settledValue == SwipeToDismissBoxValue.StartToEnd &&
-                            !committed
-                        ) {
-                            committed = true
-                            onRemoveFeed(feed.id)
-                        }
-                    }
-                    SwipeToDismissBox(
-                        state = dismissState,
-                        // Slides the rows below up into the freed space instead
-                        // of them teleporting. animateItem() is the current
-                        // modifier: it replaced animateItemPlacement, which was
-                        // deprecated and then removed, so the old name no longer
-                        // resolves at all rather than merely warning.
-                        // zIndex lifts the dragged row over its neighbours so
-                        // the row it slides across does not paint on top of it.
-                        modifier = Modifier
-                            // zIndex must be OUTERMOST for the dragged row to
-                            // paint over its neighbours. Painting order among
-                            // siblings is settled by the outermost zIndex on
-                            // each child; putting animateItem or graphicsLayer
-                            // ahead of it leaves the modifier that actually
-                            // controls stacking further in than the one that
-                            // creates a layer, and the row stays underneath.
-                            .zIndex(if (isDragging) 1f else 0f)
-                            // Alpha and translation in ONE layer.
-                            //
-                            // translationY, not Modifier.offset: offset is a
-                            // layout placement, so the item is still "at" its
-                            // original slot as far as the list is concerned and
-                            // the rows painted after it cover it whatever
-                            // zIndex says. Translating inside the layer moves
-                            // the pixels of the entry that was actually lifted.
-                            //
-                            // Alpha so the insertion line underneath shows
-                            // through: the held row was covering the marker it
-                            // was aiming at.
-                            .graphicsLayer {
-                                alpha = if (isDragging) 0.75f else 1f
-                                translationY = nudge
-                            }
-                            // Below the layer modifiers, so animating placement
-                            // cannot reorder the stacking.
-                            .animateItem()
-                            // Keyed on index as well as id: the lambda closes
-                            // over `index`, and after a reorder every row's
-                            // index changes while its id does not. Keying on
-                            // the id alone leaves the captured index stale, so
-                            // a second drag would move the row from where it
-                            // used to be.
-                            .pointerInput(key, index) {
-                                detectDragGesturesAfterLongPress(
-                                    onDragStart = {
-                                        draggingKey = key
-                                        dragOffset = 0f
-                                        dragSrcIndex = index
-                                        dropIndex = index
-                                    },
-                                    onDragEnd = {
-                                        // Commit on release rather than mid-drag:
-                                        // reordering on every crossed boundary
-                                        // rewrites meta.json dozens of times for
-                                        // one gesture, and each write publishes a
-                                        // new list, which fights the drag itself.
-                                        val target = targetIndexFor(index, dragOffset)
-                                        if (target != index) onMoveFeed(index, target)
-                                        draggingKey = null
-                                        dragOffset = 0f
-                                        dragSrcIndex = -1
-                                        dropIndex = null
-                                    },
-                                    onDragCancel = {
-                                        draggingKey = null
-                                        dragOffset = 0f
-                                        dragSrcIndex = -1
-                                        dropIndex = null
-                                    },
-                                    onDrag = { change, amount ->
-                                        // Only dy is consumed. Consuming the
-                                        // horizontal delta would starve
-                                        // SwipeToDismissBox, and the two
-                                        // gestures would fight over every drag.
-                                        change.consume()
-                                        dragOffset += amount.y
-                                        // Same arithmetic as onDragEnd, so the
-                                        // marker cannot promise one slot and the
-                                        // release land in another.
-                                        dropIndex = targetIndexFor(index, dragOffset)
-                                    },
-                                )
-                            },
-                        // Remove is a RIGHT swipe (StartToEnd), not left.
-                        // Left is where the pager and the platform back gesture
-                        // both live, so a left swipe on a row fought the page
-                        // transition. Right is unclaimed -- the feed picker has
-                        // no horizontal scroll of its own.
-                        enableDismissFromEndToStart = false,
-                        backgroundContent = {
-                            Box(
-                                Modifier
-                                    .fillMaxSize()
-                                    .background(MaterialTheme.colorScheme.errorContainer)
-                                    .padding(horizontal = 24.dp),
-                                Alignment.CenterStart,
-                            ) {
-                                Text(
-                                    "Remove",
-                                    style = MaterialTheme.typography.labelLarge,
-                                    color = MaterialTheme.colorScheme.onErrorContainer,
-                                )
-                            }
-                        },
-                    ) {
-                        ListItem(
+                    ListItem(
                             headlineContent = {
                                 Text(feed.title, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             },
@@ -944,12 +780,31 @@ private fun FeedPickerScreen(
                             // row, so the handle does not need to be a target
                             // and should not steal the tap that opens a feed.
                             trailingContent = {
-                                Icon(
-                                    imageVector = Icons.Default.Menu,
-                                    contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.size(20.dp),
-                                )
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Icon(
+                                        imageVector = Icons.Default.Menu,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.size(20.dp),
+                                    )
+                                    // Remove is a button, not a swipe. The row
+                                    // used to be a SwipeToDismissBox, whose
+                                    // drag detector claimed horizontal gestures
+                                    // in BOTH directions -- so a swipe on the
+                                    // feed list could never reach the pager and
+                                    // paging off this screen was impossible.
+                                    IconButton(
+                                        onClick = { onRemoveFeed(feed.id) },
+                                        modifier = Modifier.size(40.dp),
+                                    ) {
+                                        Icon(
+                                            Icons.Filled.Close,
+                                            contentDescription = "Remove feed",
+                                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            modifier = Modifier.size(20.dp),
+                                        )
+                                    }
+                                }
                             },
                             // The row's own background, so the red swipe
                             // background does not show through while idle.
@@ -963,6 +818,47 @@ private fun FeedPickerScreen(
                             // one. Outside the ListItem's content so it is not
                             // clipped by the row's padding.
                             modifier = Modifier
+                                // zIndex outermost so the lifted row paints
+                                // over its neighbours; animateItem below it so
+                                // placement animation cannot reorder stacking.
+                                .zIndex(if (isDragging) 1f else 0f)
+                                .graphicsLayer {
+                                    alpha = if (isDragging) 0.75f else 1f
+                                    translationY = nudge
+                                }
+                                .animateItem()
+                                // Keyed on index too: the lambda closes over
+                                // `index`, which changes on reorder while the
+                                // id does not.
+                                .pointerInput(key, index) {
+                                    detectDragGesturesAfterLongPress(
+                                        onDragStart = {
+                                            draggingKey = key
+                                            dragOffset = 0f
+                                            dragSrcIndex = index
+                                            dropIndex = index
+                                        },
+                                        onDragEnd = {
+                                            val target = targetIndexFor(index, dragOffset)
+                                            if (target != index) onMoveFeed(index, target)
+                                            draggingKey = null
+                                            dragOffset = 0f
+                                            dragSrcIndex = -1
+                                            dropIndex = null
+                                        },
+                                        onDragCancel = {
+                                            draggingKey = null
+                                            dragOffset = 0f
+                                            dragSrcIndex = -1
+                                            dropIndex = null
+                                        },
+                                        onDrag = { change, amount ->
+                                            change.consume()
+                                            dragOffset += amount.y
+                                            dropIndex = targetIndexFor(index, dragOffset)
+                                        },
+                                    )
+                                }
                                 .clickable { onOpenFeed(feed.id) }
                                 .drawWithContent {
                                     drawContent()
@@ -977,7 +873,6 @@ private fun FeedPickerScreen(
                                     }
                                 },
                         )
-                    }
                 }
             }
         }
