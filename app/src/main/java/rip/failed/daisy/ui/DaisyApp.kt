@@ -575,13 +575,8 @@ private fun FeedPickerScreen(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
 
-    // text/xml, not text/x-opml: OPML is not a registered MIME type, and an
-    // unknown one makes the document picker ignore the .opml extension when it
-    // matches against existing files -- so it never offers to replace one and
-    // uniquifies the name to "name (1).opml" instead. The contract only sets
-    // the suggestion; the picked file's type still comes from the provider.
     val exportLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.CreateDocument("text/xml"),
+        ActivityResultContracts.CreateDocument("text/x-opml"),
     ) { uri ->
         if (uri == null) return@rememberLauncherForActivityResult
         scope.launch {
