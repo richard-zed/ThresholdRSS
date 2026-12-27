@@ -51,6 +51,17 @@ class SniffTest {
     }
 
     @Test
+    fun `a prolog then a comment then the root still counts`() {
+        // Joomla emits exactly this; the newline after the prolog stopped the
+        // skip loop before it reached the comment, so the root looked like "<!--".
+        assertTrue(
+            FeedSniffer.looksLikeFeed(
+                "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<!-- generator=\"Joomla!\" -->\n<rss version=\"2.0\"><channel></channel></rss>"
+            )
+        )
+    }
+
+    @Test
     fun `html is not a feed`() {
         assertFalse(FeedSniffer.looksLikeFeed("<!DOCTYPE html><html><head></head></html>"))
         assertFalse(FeedSniffer.looksLikeFeed("<html lang=\"en\"><body></body></html>"))

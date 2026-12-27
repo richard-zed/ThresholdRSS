@@ -83,8 +83,11 @@ object FeedSniffer {
         if (head.startsWith("<html", ignoreCase = true)) return false
 
         // Skip an XML prolog and comments, which can precede the root element.
+        // Whitespace between them is skipped too: a pretty-printed feed puts a
+        // newline after the prolog, and stopping there left the comment as root.
         var i = 0
         while (i < head.length) {
+            while (i < head.length && head[i].isWhitespace()) i++
             if (head.startsWith("<?", i)) {
                 val end = head.indexOf("?>", i)
                 if (end < 0) return false
