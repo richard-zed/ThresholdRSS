@@ -4,6 +4,8 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.ExperimentalFoundationApi
@@ -1033,12 +1035,16 @@ private fun AddFeedScreen(
                         // usually has no detail string and "not a feed" is the
                         // only thing that explains why the walk moved on.
                         discover.tried.take(8).forEach { a ->
+                            // Scrolled, not elided: the URL is one unbreakable
+                            // token, so a single line truncated the outcome
+                            // text off the right edge where it could not be read.
                             Text(
                                 "${a.url}  ${a.detail ?: a.outcome.name.lowercase().replace('_', ' ')}",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                softWrap = false,
                                 maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.horizontalScroll(rememberScrollState()),
                             )
                         }
                         Spacer(Modifier.height(8.dp))
