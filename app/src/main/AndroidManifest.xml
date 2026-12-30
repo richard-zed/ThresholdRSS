@@ -34,18 +34,6 @@
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
-
-            <!--
-              Daisy as a PROCESS_TEXT target too. Nothing consumes the extra yet,
-              so picking it just opens the app; the filter is here to match what
-              the reader can now see.
-            -->
-            <intent-filter>
-                <action android:name="android.intent.action.PROCESS_TEXT" />
-                <action android:name="android.intent.action.PROCESS_TEXT_READONLY" />
-                <category android:name="android.intent.category.DEFAULT" />
-                <data android:mimeType="text/plain" />
-            </intent-filter>
         </activity>
     </application>
 </manifest>
