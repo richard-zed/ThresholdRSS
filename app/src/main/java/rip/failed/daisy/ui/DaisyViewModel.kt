@@ -546,25 +546,7 @@ class DaisyViewModel(app: Application) : AndroidViewModel(app) {
                 }
 
                 // After the feed row exists, since subscribe() cannot suspend.
-                // Best-effort: a site with no icon leaves faviconUrl null and
-                // the row falls back to the app mark, which is the same result
-                // a failed fetch would have given.
-                val icon = withContext(Dispatchers.IO) {
-                    runCatching {
-                        Favicon.resolve(added.url, fetcher)
-                    }.getOrNull()
-                }
-                if (icon != null) {
-                    withContext(Dispatchers.IO) {
-                        writeLock.withLock {
-                            store.saveFeeds(
-                                store.loadFeeds().map {
-                                    if (it.id == added.id) it.copy(faviconUrl = icon) else it
-                                },
-                            )
-                        }
-                    }
-                }
+                resolveFavicons(listOf(added))
             }
             _state.update {
                 it.copy(
@@ -895,12 +877,28 @@ class DaisyViewModel(app: Application) : AndroidViewModel(app) {
         // so calling it here would return before the subscribe writes landed
         // and the new feeds would not appear until the next load.
         var added = 0
+        val fresh = mutableListOf<Feed>()
         val snapshot = withContext(Dispatchers.IO) {
             writeLock.withLock {
                 // subscribe returns the new Feed (null when already present),
                 // so the count is over non-null results rather than a Boolean.
-                added = entries.count { e -> subscribe(e.url, e.title) != null }
+                for (e in entries) {
+                    subscribe(e.url, e.title)?.let {
+                        fresh += it
+                        added++
+                    }
+                }
                 snapshotLocked()
+            }
+        }
+        // subscribe() cannot suspend on the network, so icons are resolved
+        // here, outside the lock, for the rows just created. Re-snapshot after,
+        // or the published list carries the rows as they were before the icons.
+        var shown = snapshot
+        if (fresh.isNotEmpty()) {
+            resolveFavicons(fresh)
+            shown = withContext(Dispatchers.IO) {
+                writeLock.withLock { snapshotLocked() }
             }
         }
         _state.update {
@@ -909,8 +907,8 @@ class DaisyViewModel(app: Application) : AndroidViewModel(app) {
                 // state.feeds missing every imported feed, so callers reading
                 // the subscription list -- the picker, and any code deciding
                 // what to fetch -- saw the pre-import list.
-                feeds = snapshot.first,
-                buckets = snapshot.second,
+                feeds = shown.first,
+                buckets = shown.second,
                 loading = false,
                 message = when (added) {
                     0 -> "All ${entries.size} already subscribed"
@@ -924,6 +922,31 @@ class DaisyViewModel(app: Application) : AndroidViewModel(app) {
         // having failed. sync() is not suspend and reads the feed list from
         // disk under the lock, so it cannot race the subscribe writes above.
         if (added > 0) sync()
+    }
+
+    /**
+     * Resolve and store favicons for freshly added feeds.
+     *
+     * Best-effort per feed: no icon leaves faviconUrl null, and the row falls
+     * back to the app mark -- the same result a failed fetch would give.
+     */
+    private suspend fun resolveFavicons(feeds: List<Feed>) {
+        val icons = withContext(Dispatchers.IO) {
+            feeds.mapNotNull { f ->
+                runCatching { Favicon.resolve(f.url, fetcher) }.getOrNull()?.let { f.id to it }
+            }
+        }
+        if (icons.isEmpty()) return
+        withContext(Dispatchers.IO) {
+            writeLock.withLock {
+                val byId = icons.toMap()
+                store.saveFeeds(
+                    store.loadFeeds().map { f ->
+                        byId[f.id]?.let { f.copy(faviconUrl = it) } ?: f
+                    },
+                )
+            }
+        }
     }
 
     /** One feed's items. Reads from disk; one canonical copy beats a cache. */
