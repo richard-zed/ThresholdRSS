@@ -13,6 +13,18 @@ package rip.failed.daisy.core
  */
 fun interface Fetcher {
     suspend fun get(url: String): FetchResult
+
+    /**
+     * Content type of [url] without reading the body, or null on any failure.
+     *
+     * Defaults to a plain GET and discards the body, which is correct but
+     * wasteful; real clients override it with a HEAD. Kept on the interface so
+     * callers (the favicon probe) do not need to know the concrete client.
+     */
+    suspend fun contentTypeOf(url: String): String? {
+        val result = get(url)
+        return (result as? FetchResult.Ok)?.contentType?.takeIf { result.status in 200..299 }
+    }
 }
 
 /** Outcome of one GET. Never throws for ordinary HTTP failures -- see [FetchResult.Failed]. */
@@ -126,12 +138,12 @@ object FeedSniffer {
  */
 object LinkDiscovery {
 
-    private val LINK_TAG = Regex(
+    internal val LINK_TAG = Regex(
         """<link\b([^>]*)>""",
         setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL),
     )
 
-    private val ATTR = Regex(
+    internal val ATTR = Regex(
         """([\w:-]+)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))""",
     )
 
@@ -180,7 +192,7 @@ object LinkDiscovery {
     private fun isFeedType(type: String): Boolean =
         type.contains("rss") || type.contains("atom") || type.contains("application/xml")
 
-    private fun parseAttrs(s: String): Map<String, String> {
+    internal fun parseAttrs(s: String): Map<String, String> {
         val out = HashMap<String, String>()
         for (m in ATTR.findAll(s)) {
             val key = m.groupValues[1].lowercase()

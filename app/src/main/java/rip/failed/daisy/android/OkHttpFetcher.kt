@@ -96,6 +96,28 @@ class OkHttpFetcher(
     }
 
     /**
+     * Content type of a HEAD-style probe, or null if the request failed.
+     *
+     * Used for the favicon probe, which needs to know whether the response is
+     * an image and nothing else -- reading the body would pull down a whole
+     * page to answer a yes/no.
+     */
+    override suspend fun contentTypeOf(url: String): String? = withContext(Dispatchers.IO) {
+        val request = try {
+            Request.Builder().url(url).head().header("User-Agent", userAgent).build()
+        } catch (e: IllegalArgumentException) {
+            return@withContext null
+        }
+        try {
+            client.newCall(request).execute().use { response ->
+                if (!response.isSuccessful) null else response.header("Content-Type")
+            }
+        } catch (e: Exception) {
+            null
+        }
+    }
+
+    /**
      * The charset from a Content-Type header, defaulting to UTF-8.
      *
      * Feeds are overwhelmingly UTF-8, and guessing ISO-8859-1 (the HTTP default)

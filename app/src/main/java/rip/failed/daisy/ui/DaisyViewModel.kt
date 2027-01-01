@@ -8,6 +8,7 @@ import rip.failed.daisy.core.DayBucket
 import rip.failed.daisy.core.DayBuckets
 import rip.failed.daisy.core.DiscoverState
 import rip.failed.daisy.core.Discoverer
+import rip.failed.daisy.core.Favicon
 import rip.failed.daisy.core.Feed
 import rip.failed.daisy.core.FeedParser
 import rip.failed.daisy.core.FetchResult
@@ -543,6 +544,27 @@ class DaisyViewModel(app: Application) : AndroidViewModel(app) {
                     // so, rather than reporting success and showing nothing.
                     is Sync.Outcome.Failed -> firstFailure = outcome.reason
                 }
+
+                // After the feed row exists, since subscribe() cannot suspend.
+                // Best-effort: a site with no icon leaves faviconUrl null and
+                // the row falls back to the app mark, which is the same result
+                // a failed fetch would have given.
+                val icon = withContext(Dispatchers.IO) {
+                    runCatching {
+                        Favicon.resolve(added.url, fetcher)
+                    }.getOrNull()
+                }
+                if (icon != null) {
+                    withContext(Dispatchers.IO) {
+                        writeLock.withLock {
+                            store.saveFeeds(
+                                store.loadFeeds().map {
+                                    if (it.id == added.id) it.copy(faviconUrl = icon) else it
+                                },
+                            )
+                        }
+                    }
+                }
             }
             _state.update {
                 it.copy(
@@ -626,12 +648,9 @@ class DaisyViewModel(app: Application) : AndroidViewModel(app) {
             id = id,
             url = feedUrl,
             title = title ?: feedUrl,
-            // Model.kt claims faviconUrl is "derived from siteUrl" but
-            // nothing ever derived it, so the field was permanently null
-            // and every avatar check was dead. A feed URL is not the same
-            // as the site's origin, so derive it here: nitter-style URLs
-            // and /feed paths both have to resolve back to a host.
-            faviconUrl = faviconFor(feedUrl),
+            // Resolved by the caller after insert: this runs under writeLock
+            // and cannot suspend on the network. See confirmAdd.
+            faviconUrl = null,
         )
         store.saveFeeds(feeds + feed)
         // An empty items file, so a feed with no items yet still reads as
@@ -916,17 +935,4 @@ class DaisyViewModel(app: Application) : AndroidViewModel(app) {
         store.loadFeeds().firstOrNull { it.id == feedId }
     }
 
-/**
- * Google's favicon endpoint for the host of [feedUrl].
- *
- * Deriving the icon from the SITE rather than fetching /favicon.ico ourselves
- * keeps this off the network at subscribe time and works for hosts that serve
- * the icon from a CDN path we would not guess. Returns null for anything
- * unparseable, which then renders as no avatar rather than a broken image.
- */
-private fun faviconFor(feedUrl: String): String? {
-    val host = runCatching { java.net.URI(feedUrl).host }.getOrNull() ?: return null
-    if (host.isBlank()) return null
-    return "https://www.google.com/s2/favicons?domain=" + host + "&sz=64"
-}
 }

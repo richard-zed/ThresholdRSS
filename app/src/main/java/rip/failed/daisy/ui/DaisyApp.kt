@@ -757,13 +757,10 @@ private fun FeedPickerScreen(
                             },
                             leadingContent = {
                                 // `error` and `fallback` both point at the
-                                // daisy mark, so the slot is never blank.
-                                // faviconFor always builds a Google URL for
-                                // any feed with a host, so a null model is
-                                // rare -- what actually happens is the
-                                // service returning 404 for a site with no
-                                // icon, which lands in `error` and which a
-                                // null check alone would miss.
+                                // daisy mark, so the slot is never blank. A
+                                // null model is normal here: the favicon is
+                                // resolved by asking the site itself, and a
+                                // site with no icon resolves to null.
                                 AsyncImage(
                                     model = feed.faviconUrl,
                                     contentDescription = null,
