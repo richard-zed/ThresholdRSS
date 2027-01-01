@@ -180,6 +180,14 @@ fun DaisyApp(vm: DaisyViewModel = viewModel()) {
     val scope = rememberCoroutineScope()
     fun goTo(page: Int) {
         vm.selectFeed(null)
+        // Reset the detail state with the filter. Clearing only the filter
+        // left `screen` saying OneFeed, so leaving an article via the Feeds
+        // tab landed on an empty feed instead of the picker.
+        screen = when (page) {
+            0 -> Screen.Feeds
+            1 -> Screen.All
+            else -> Screen.Add
+        }
         scope.launch { pager.animateScrollToPage(page) }
     }
 
