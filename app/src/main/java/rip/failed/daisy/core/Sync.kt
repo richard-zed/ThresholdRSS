@@ -20,6 +20,19 @@ object Sync {
             val title: String?,
             val items: List<Item>,
             val inserted: Int,
+            /** Fresh validators from this response, to store for the next conditional GET. */
+            val etag: String? = null,
+            val lastModified: String? = null,
+        ) : Outcome
+
+        /**
+         * 304, so there is no body to parse and no items to merge. The validators
+         * are the stored ones carried forward: a 304 sends none of its own.
+         */
+        data class Unchanged(
+            val feedId: Long,
+            val etag: String?,
+            val lastModified: String?,
         ) : Outcome
 
         /**

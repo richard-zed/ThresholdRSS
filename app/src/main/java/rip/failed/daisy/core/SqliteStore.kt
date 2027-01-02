@@ -26,7 +26,7 @@ class SqliteStore(context: Context) {
 
     private companion object {
         const val DB_NAME = "daisy.db"
-        const val DB_VERSION = 1
+        const val DB_VERSION = 2
 
         const val FEEDS = "feeds"
         const val ITEMS = "items"
@@ -47,6 +47,8 @@ class SqliteStore(context: Context) {
                     siteUrl TEXT,
                     faviconUrl TEXT,
                     lastFetched INTEGER,
+                    etag TEXT,
+                    lastModified TEXT,
                     position INTEGER NOT NULL
                 )
                 """.trimIndent(),
@@ -74,9 +76,12 @@ class SqliteStore(context: Context) {
         }
 
         override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
-            // Nothing to migrate yet: 1 is the first version. A future version
-            // adds an ALTER here rather than dropping -- the items are the
-            // user's library and a destructive upgrade would empty the app.
+            // ALTER rather than dropping: the items are the user's library and a
+            // destructive upgrade would empty the app.
+            if (oldVersion < 2) {
+                db.execSQL("ALTER TABLE $FEEDS ADD COLUMN etag TEXT")
+                db.execSQL("ALTER TABLE $FEEDS ADD COLUMN lastModified TEXT")
+            }
         }
     }
 
@@ -92,7 +97,8 @@ class SqliteStore(context: Context) {
     fun loadFeeds(): List<Feed> = runCatching {
         val out = ArrayList<Feed>()
         helper.readableDatabase.rawQuery(
-            "SELECT id, url, title, siteUrl, faviconUrl, lastFetched FROM $FEEDS ORDER BY position ASC",
+            "SELECT id, url, title, siteUrl, faviconUrl, lastFetched, etag, lastModified " +
+                "FROM $FEEDS ORDER BY position ASC",
             null,
         ).use { c ->
             while (c.moveToNext()) {
@@ -104,6 +110,8 @@ class SqliteStore(context: Context) {
                         siteUrl = if (c.isNull(3)) null else c.getString(3),
                         faviconUrl = if (c.isNull(4)) null else c.getString(4),
                         lastFetched = if (c.isNull(5)) null else c.getLong(5),
+                        etag = if (c.isNull(6)) null else c.getString(6),
+                        lastModified = if (c.isNull(7)) null else c.getString(7),
                     ),
                 )
             }
@@ -133,6 +141,8 @@ class SqliteStore(context: Context) {
                     put("siteUrl", f.siteUrl)
                     put("faviconUrl", f.faviconUrl)
                     put("lastFetched", f.lastFetched)
+                    put("etag", f.etag)
+                    put("lastModified", f.lastModified)
                     put("position", index)
                 })
             }

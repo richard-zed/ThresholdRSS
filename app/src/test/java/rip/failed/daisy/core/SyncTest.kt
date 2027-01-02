@@ -73,6 +73,16 @@ class SyncTest {
     }
 
     @Test
+    fun `a 304 is neither new items nor a failure`() {
+        val outcomes = listOf<Sync.Outcome>(
+            Sync.Outcome.Unchanged(1, etag = "\"abc\"", lastModified = null),
+            Sync.Outcome.Failed(2, "timeout"),
+        )
+        assertEquals(0, Sync.totalInserted(outcomes))
+        assertEquals(listOf(2L), Sync.failures(outcomes).map { it.feedId })
+    }
+
+    @Test
     fun `an empty feed list totals zero without throwing`() {
         assertEquals(0, Sync.totalInserted(emptyList()))
         assertTrue(Sync.failures(emptyList()).isEmpty())

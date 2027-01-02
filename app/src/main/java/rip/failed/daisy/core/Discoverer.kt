@@ -161,6 +161,10 @@ class Discoverer(
             when (result) {
                 is FetchResult.Failed -> continue
 
+                // Discovery sends no validators, so a 304 cannot happen here.
+                // Treated as a failed candidate rather than a feed.
+                is FetchResult.NotModified -> continue
+
                 is FetchResult.Ok -> {
                     // Two different questions that both look like "did this work":
                     // `outcome()` says the request succeeded, `looksLikeFeed` says
@@ -255,6 +259,7 @@ class Discoverer(
 /** Maps a fetch outcome onto the attempt record, including the body's verdict. */
 private fun FetchResult.toAttempt(url: String): Attempt = when (this) {
     is FetchResult.Failed -> Attempt(url, outcome(), detail())
+    is FetchResult.NotModified -> Attempt(url, Attempt.Outcome.NOT_A_FEED, "HTTP 304")
     is FetchResult.Ok ->
         if (FeedSniffer.looksLikeFeed(body)) {
             Attempt(url, Attempt.Outcome.FEED, "HTTP $status")

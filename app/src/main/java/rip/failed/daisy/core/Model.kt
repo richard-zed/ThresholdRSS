@@ -14,6 +14,10 @@ data class Feed(
     val faviconUrl: String? = null,
     /** Epoch millis of the last successful fetch, or null if never fetched. */
     val lastFetched: Long? = null,
+    /** ETag from the last fetch, sent back as If-None-Match. Null when the server sent none. */
+    val etag: String? = null,
+    /** Last-Modified from the last fetch, sent back as If-Modified-Since. */
+    val lastModified: String? = null,
 )
 
 /**

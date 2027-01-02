@@ -162,7 +162,7 @@ class DaisyViewModel(app: Application) : AndroidViewModel(app) {
         // sync() re-reads the feed list from disk under the write lock, so
         // this is safe against load() still being in flight; the list it
         // fetches from comes from disk, not from the state load() publishes.
-        sync(quietIfEmpty = true)
+        sync(quietIfEmpty = true, minIntervalMs = LAUNCH_SYNC_FLOOR_MS)
     }
 
     /**
@@ -208,7 +208,7 @@ class DaisyViewModel(app: Application) : AndroidViewModel(app) {
      * The filter is read here rather than passed in so every caller -- pull,
      * tab, gesture -- inherits the same rule without remembering it.
      */
-    fun sync(quietIfEmpty: Boolean = false) {
+    fun sync(quietIfEmpty: Boolean = false, minIntervalMs: Long = 0L) {
         if (_state.value.syncing) return
         val filter = _state.value.feedFilterId
 
@@ -222,17 +222,21 @@ class DaisyViewModel(app: Application) : AndroidViewModel(app) {
             // skip the feed it was asked about. It worked on the second try
             // because state had caught up by then. Disk under the lock is the
             // only read that cannot be behind a pending write.
+            val stamp = System.currentTimeMillis()
             val feeds = withContext(Dispatchers.IO) {
                 writeLock.withLock {
                     val all = store.loadFeeds()
-                    if (filter == null) all else all.filter { it.id == filter }
+                    val scoped = if (filter == null) all else all.filter { it.id == filter }
+                    // A non-zero floor is the automatic (launch) path; a manual
+                    // pull passes 0 and always fetches.
+                    if (minIntervalMs <= 0L) scoped
+                    else scoped.filter { Sync.shouldRetry(it.lastFetched, stamp, minIntervalMs) }
                 }
             }
             if (feeds.isEmpty()) {
-                // quietIfEmpty: the startup sync passes this so a fresh
-                // install does not greet the user with a "No feeds yet"
-                // snackbar on every launch. A user-initiated refresh still
-                // gets told why nothing happened.
+                // An empty result is not always "no subscriptions": a launch inside
+                // the floor skips every feed, which must stay silent rather than
+                // claim there is nothing to read.
                 _state.update {
                     it.copy(
                         message = if (quietIfEmpty) null else "No feeds yet",
@@ -344,9 +348,20 @@ class DaisyViewModel(app: Application) : AndroidViewModel(app) {
                     refreshed[feed.id] = feed.copy(
                         title = outcome.title ?: feed.title,
                         lastFetched = Sync.stamp(now),
+                        etag = outcome.etag,
+                        lastModified = outcome.lastModified,
                     )
                     withContext(Dispatchers.IO) { store.saveItems(feed.id, outcome.items) }
                     inserted += outcome.inserted
+                }
+                // 304: unchanged, but the feed was still checked, so the stamp
+                // moves. No item write -- that is the whole point of the 304.
+                is Sync.Outcome.Unchanged -> {
+                    refreshed[feed.id] = feed.copy(
+                        lastFetched = Sync.stamp(now),
+                        etag = outcome.etag,
+                        lastModified = outcome.lastModified,
+                    )
                 }
                 is Sync.Outcome.Failed -> failures[feed.id] = outcome.reason
             }
@@ -373,7 +388,12 @@ class DaisyViewModel(app: Application) : AndroidViewModel(app) {
             writeLock.withLock {
                 val current = store.loadFeeds().map { stored ->
                     refreshed[stored.id]?.let { new ->
-                        stored.copy(title = new.title, lastFetched = new.lastFetched)
+                        stored.copy(
+                            title = new.title,
+                            lastFetched = new.lastFetched,
+                            etag = new.etag,
+                            lastModified = new.lastModified,
+                        )
                     } ?: stored
                 }
                 store.saveFeeds(current)
@@ -413,6 +433,14 @@ class DaisyViewModel(app: Application) : AndroidViewModel(app) {
         const val UNDO_WINDOW_MS = 4_000L
 
         /**
+         * Minimum gap between automatic launch syncs of one feed.
+         *
+         * A launch inside the floor skips the feed entirely, so reopening the app
+         * does not re-download everything. A manual refresh passes 0 and ignores it.
+         */
+        const val LAUNCH_SYNC_FLOOR_MS = 15 * 60 * 1000L
+
+        /**
          * How many feeds may be fetching at once.
          *
          * Six is enough to hide most of the latency on a normal subscription
@@ -427,14 +455,26 @@ class DaisyViewModel(app: Application) : AndroidViewModel(app) {
 
     /** One feed: fetch, parse, merge. Free of UI concerns. */
     private suspend fun refreshOne(feed: Feed, now: Long): Sync.Outcome {
-        val fetched = withContext(Dispatchers.IO) { fetcher.get(feed.url) }
+        // Conditional GET: with a stored validator the server answers 304 and
+        // we skip both the body transfer and the parse, which is the common case.
+        val fetched = withContext(Dispatchers.IO) {
+            fetcher.get(feed.url, feed.etag, feed.lastModified)
+        }
         if (fetched is FetchResult.Failed) {
             return Sync.Outcome.Failed(feed.id, fetched.detail())
         }
-        // Safe by exhaustive-ness of the sealed interface: Failed returned
-        // above, and Ok is the only other branch. Left as a smart cast rather
-        // than `as` so adding a third subtype is a compile error here, not a
-        // ClassCastException at runtime.
+        if (fetched is FetchResult.NotModified) {
+            // A 304 carries no validators; the stored ones are still current.
+            return Sync.Outcome.Unchanged(
+                feedId = feed.id,
+                etag = feed.etag,
+                lastModified = feed.lastModified,
+            )
+        }
+        // Safe by exhaustive-ness of the sealed interface: Failed and
+        // NotModified returned above, and Ok is the only other branch. Left as a
+        // smart cast rather than `as` so adding a fourth subtype is a compile
+        // error here, not a ClassCastException at runtime.
         val ok = fetched as? FetchResult.Ok
             ?: return Sync.Outcome.Failed(feed.id, "unexpected fetch result")
         return when (val parsed = FeedParser.parse(ok.body, ok.finalUrl)) {
@@ -442,13 +482,14 @@ class DaisyViewModel(app: Application) : AndroidViewModel(app) {
                 Sync.Outcome.Failed(feed.id, "parse: ${parsed.reason}")
 
             is FeedParser.Result.Ok -> withContext(Dispatchers.IO) {
-                Sync.apply(
+                val applied = Sync.apply(
                     feedId = feed.id,
                     title = parsed.title,
                     existing = store.loadItems(feed.id),
                     incoming = parsed.items,
                     now = now,
                 )
+                applied.copy(etag = ok.etag, lastModified = ok.lastModified)
             }
         }
     }
@@ -528,17 +569,23 @@ class DaisyViewModel(app: Application) : AndroidViewModel(app) {
                             store.saveItems(added.id, outcome.items)
                             // The title comes from the feed itself, which is
                             // better than the one discovery guessed from HTML.
-                            if (outcome.title != null) {
-                                store.saveFeeds(
-                                    store.loadFeeds().map {
-                                        if (it.id == added.id) {
-                                            it.copy(title = outcome.title, lastFetched = now)
-                                        } else it
-                                    },
-                                )
-                            }
+                            store.saveFeeds(
+                                store.loadFeeds().map {
+                                    if (it.id == added.id) {
+                                        it.copy(
+                                            title = outcome.title ?: it.title,
+                                            lastFetched = now,
+                                            etag = outcome.etag,
+                                            lastModified = outcome.lastModified,
+                                        )
+                                    } else it
+                                },
+                            )
                         }
                     }
+                    // A first fetch cannot 304 (no validators are stored yet),
+                    // but the branch must exist for the when to be exhaustive.
+                    is Sync.Outcome.Unchanged -> Unit
                     // A first fetch that fails must not lose the feed: it is
                     // subscribed and empty, and the next sync retries. But say
                     // so, rather than reporting success and showing nothing.

@@ -19,7 +19,11 @@ class DiscovererTest {
         fun nowMs(): Long = clock
         fun tick(ms: Long) { clock += ms }
 
-        override suspend fun get(url: String): FetchResult {
+        override suspend fun get(
+            url: String,
+            etag: String?,
+            lastModified: String?,
+        ): FetchResult {
             requested.add(url)
             clock += latencyMs
             return responses[url] ?: FetchResult.Failed(404, "not found")

@@ -12,7 +12,13 @@ package rip.failed.daisy.core
  * know about coroutine dispatchers; that is the caller's business.
  */
 fun interface Fetcher {
-    suspend fun get(url: String): FetchResult
+    /**
+     * GET [url], sending [etag]/[lastModified] as conditional headers when known.
+     *
+     * A 304 comes back as [FetchResult.NotModified] rather than a failure, because
+     * "unchanged" is the success case for a refresh and must not touch stored items.
+     */
+    suspend fun get(url: String, etag: String? = null, lastModified: String? = null): FetchResult
 
     /**
      * Content type of [url] without reading the body, or null on any failure.
@@ -36,7 +42,13 @@ sealed interface FetchResult {
         val contentType: String?,
         val body: String,
         val status: Int,
+        /** Validators to store for the next conditional request. Null when not sent. */
+        val etag: String? = null,
+        val lastModified: String? = null,
     ) : FetchResult
+
+    /** 304: the body is unchanged since the validators we sent, so there is nothing to parse. */
+    data object NotModified : FetchResult
 
     /**
      * A failure worth reporting but not worth crashing on.
@@ -52,6 +64,7 @@ sealed interface FetchResult {
     /** Maps to an [Attempt.Outcome] for the indicator's "what did you try" list. */
     fun outcome(): Attempt.Outcome = when (this) {
         is Ok -> Attempt.Outcome.FEED
+        is NotModified -> Attempt.Outcome.FEED
         is Failed -> if (status == null) Attempt.Outcome.NETWORK_ERROR else Attempt.Outcome.HTTP_ERROR
     }
 
@@ -63,6 +76,7 @@ sealed interface FetchResult {
      */
     fun detail(): String = when (this) {
         is Ok -> "HTTP $status"
+        is NotModified -> "HTTP 304"
         is Failed -> status?.let { "HTTP $it" } ?: reason
     }
 }

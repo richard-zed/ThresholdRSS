@@ -54,11 +54,20 @@ class OkHttpFetcher(
             .build()
     }
 
-    override suspend fun get(url: String): FetchResult = withContext(Dispatchers.IO) {
+    override suspend fun get(
+        url: String,
+        etag: String?,
+        lastModified: String?,
+    ): FetchResult = withContext(Dispatchers.IO) {
         val request = try {
             Request.Builder()
                 .url(url)
                 .header("User-Agent", userAgent)
+                .apply {
+                    // Only sent when known, so a first fetch stays a plain GET.
+                    if (!etag.isNullOrEmpty()) header("If-None-Match", etag)
+                    if (!lastModified.isNullOrEmpty()) header("If-Modified-Since", lastModified)
+                }
                 .header(
                     "Accept",
                     "application/rss+xml, application/atom+xml, application/xml, " +
@@ -74,6 +83,8 @@ class OkHttpFetcher(
 
         try {
             client.newCall(request).execute().use { response ->
+                // 304 has no body to read; OkHttp is happy to skip it entirely.
+                if (response.code == 304) return@use FetchResult.NotModified
                 // OkHttp 5 declares body non-null. An empty 204 still yields a
                 // zero-length body rather than null.
                 val bytes = response.body.bytes()
@@ -83,6 +94,8 @@ class OkHttpFetcher(
                     contentType = response.header("Content-Type"),
                     body = String(bytes, charset),
                     status = response.code,
+                    etag = response.header("ETag"),
+                    lastModified = response.header("Last-Modified"),
                 )
             }
         } catch (e: IOException) {
