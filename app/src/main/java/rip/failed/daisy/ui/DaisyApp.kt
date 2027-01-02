@@ -1275,20 +1275,27 @@ internal fun ItemRow(
     ) {
         Row {
             val href = item.imageUrl
+            // Only take the gutter once a picture has actually loaded: a
+            // reserved 96dp box for an image that never arrives reads as a
+            // broken row, and a dead URL is common (cleartext, 404, expired
+            // host). Stateless, so a failed load stays collapsed until the
+            // row leaves composition and returns.
             if (!href.isNullOrBlank()) {
+                var loaded by remember(href) { mutableStateOf(false) }
                 AsyncImage(
                     model = href,
                     // Empty: the headline carries the meaning. A description
                     // repeating it is noise for a screen reader.
                     contentDescription = null,
                     contentScale = ContentScale.Crop,
+                    onSuccess = { loaded = true },
                     modifier = Modifier
-                        .size(96.dp)
-                        // Aligned to the FIRST line, so the thumbnail and the
-                        // headline share a top edge.
+                        // Zero until loaded. Aligned to the FIRST line, so the
+                        // thumbnail and the headline share a top edge.
+                        .size(if (loaded) 96.dp else 0.dp)
                         .clip(MaterialTheme.shapes.small),
                 )
-                Spacer(Modifier.width(12.dp))
+                if (loaded) Spacer(Modifier.width(12.dp))
             }
 
             Column(Modifier.weight(1f)) {

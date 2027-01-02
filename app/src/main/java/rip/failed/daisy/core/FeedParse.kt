@@ -147,7 +147,11 @@ object FeedParser {
             title = title,
             link = link,
             summary = summary?.takeIf { it.isNotBlank() },
-            imageUrl = imageFor(el, atom) ?: imageInHtml(summary, baseUrl),
+            // Android 9+ blocks cleartext HTTP, so an http image URL is
+            // fetched and refused: the row reserves the thumbnail box and
+            // stays blank. Upgrade the scheme; the request then goes out.
+            imageUrl = (imageFor(el, atom) ?: imageInHtml(summary, baseUrl))
+                ?.let { if (it.startsWith("http://")) "https://" + it.removePrefix("http://") else it },
             published = published,
         )
     }
