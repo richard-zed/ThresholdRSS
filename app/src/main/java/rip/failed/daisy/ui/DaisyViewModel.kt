@@ -414,7 +414,7 @@ class DaisyViewModel(app: Application) : AndroidViewModel(app) {
         val summary = when {
             failures.isEmpty() -> if (inserted == 0) "No new items" else "$inserted new"
             feeds.size == 1 -> "Refresh failed: ${failures.values.first()}"
-            failures.size == feeds.size -> "All feeds failed"
+            failures.size == feeds.size -> "All feeds failed: ${failures.values.first()}"
             else -> "$inserted new, ${failures.size} failed"
         }
 
