@@ -1275,27 +1275,27 @@ internal fun ItemRow(
     ) {
         Row {
             val href = item.imageUrl
-            // Only take the gutter once a picture has actually loaded: a
-            // reserved 96dp box for an image that never arrives reads as a
-            // broken row, and a dead URL is common (cleartext, 404, expired
-            // host). Stateless, so a failed load stays collapsed until the
-            // row leaves composition and returns.
+            // Drop the thumbnail only after a load FAILS. Gating on onSuccess
+            // instead deadlocks: a zero-size request never decodes, so the
+            // callback never fires and every row loses its picture.
             if (!href.isNullOrBlank()) {
-                var loaded by remember(href) { mutableStateOf(false) }
-                AsyncImage(
-                    model = href,
-                    // Empty: the headline carries the meaning. A description
-                    // repeating it is noise for a screen reader.
-                    contentDescription = null,
-                    contentScale = ContentScale.Crop,
-                    onSuccess = { loaded = true },
-                    modifier = Modifier
-                        // Zero until loaded. Aligned to the FIRST line, so the
-                        // thumbnail and the headline share a top edge.
-                        .size(if (loaded) 96.dp else 0.dp)
-                        .clip(MaterialTheme.shapes.small),
-                )
-                if (loaded) Spacer(Modifier.width(12.dp))
+                var failed by remember(href) { mutableStateOf(false) }
+                if (!failed) {
+                    AsyncImage(
+                        model = href,
+                        // Empty: the headline carries the meaning. A description
+                        // repeating it is noise for a screen reader.
+                        contentDescription = null,
+                        contentScale = ContentScale.Crop,
+                        onError = { failed = true },
+                        modifier = Modifier
+                            .size(96.dp)
+                            // Aligned to the FIRST line, so the thumbnail and the
+                            // headline share a top edge.
+                            .clip(MaterialTheme.shapes.small),
+                    )
+                    Spacer(Modifier.width(12.dp))
+                }
             }
 
             Column(Modifier.weight(1f)) {
