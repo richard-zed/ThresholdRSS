@@ -18,7 +18,10 @@ fun interface Fetcher {
      * A 304 comes back as [FetchResult.NotModified] rather than a failure, because
      * "unchanged" is the success case for a refresh and must not touch stored items.
      */
-    suspend fun get(url: String, etag: String? = null, lastModified: String? = null): FetchResult
+    suspend fun get(url: String, etag: String?, lastModified: String?): FetchResult
+
+    /** Unconditional GET. */
+    suspend fun get(url: String): FetchResult = get(url, null, null)
 
     /**
      * Content type of [url] without reading the body, or null on any failure.
